@@ -334,7 +334,7 @@ class TestSoftClosedCorrectPinHeader:
         assert status == 201
 
     async def test_comment_with_correct_pin_stales_votes(self, client: AsyncClient):
-        """The new comment moves the thread head, so the soft-close lifts automatically."""
+        """The new comment moves the thread head and stales the votes; the close stays latched (#298)."""
         root = await _post(client, ALICE)
         await _comment(client, BOB, root)
         await _soft_close(client, root)
@@ -351,9 +351,10 @@ class TestSoftClosedCorrectPinHeader:
         )
 
         state_after = await _close_state(client, root)
-        assert state_after["soft_closed"] is False, (
+        assert state_after["current_vote_count"] == 0, (
             "comment with correct pin is a thread event and must stale the votes"
         )
+        assert state_after["soft_closed"] is True
 
     async def test_alice_can_also_comment_with_correct_pin(self, client: AsyncClient):
         """Both participants (not just the one who didn't vote) can comment through."""
@@ -406,7 +407,7 @@ class TestReplyPostCommentGating:
         assert detail["code"] == "SOFT_CLOSE_PIN_MISMATCH"
         assert detail["received"] == "comment:0"
 
-    async def test_current_pin_is_201_and_lifts_soft_close(self, client: AsyncClient):
+    async def test_current_pin_is_201_and_stales_votes(self, client: AsyncClient):
         root, reply_id = await _thread_with_reply(client)
         state = await _close_state(client, root)
         assert state["soft_closed"] is True
@@ -418,9 +419,10 @@ class TestReplyPostCommentGating:
         assert status == 201
 
         state_after = await _close_state(client, root)
-        assert state_after["soft_closed"] is False, (
+        assert state_after["current_vote_count"] == 0, (
             "a comment anywhere in the thread is a thread event and must stale the votes"
         )
+        assert state_after["soft_closed"] is True
 
 
 class TestReplyPostCreationGating:
@@ -499,9 +501,10 @@ class TestReplyPostCreationGating:
         assert status == 201
 
         state_after = await _close_state(client, root)
-        assert state_after["soft_closed"] is False, (
+        assert state_after["current_vote_count"] == 0, (
             "a reply-post is a thread event and must stale the votes"
         )
+        assert state_after["soft_closed"] is True
 
     async def test_pin_goes_stale_after_thread_moves(self, client: AsyncClient):
         """A caller who read /close-state, then the thread moved, gets 409."""
@@ -517,8 +520,8 @@ class TestReplyPostCreationGating:
         )
         assert status == 201
 
-        # The reply moved the head, so the votes went stale and the close
-        # lifted. Re-establish the close at the new head; the old pin is stale.
+        # The reply moved the head, so the votes went stale (the close stays
+        # latched). Recast at the new head; the old pin is stale.
         await _soft_close(client, root)
         status, _ = await _reply_post(
             client, BOB, root, extra_headers={"X-Acknowledge-Soft-Close": pin}
@@ -570,7 +573,7 @@ class TestChannelMessageReplyGating:
         assert detail["code"] == "SOFT_CLOSE_PIN_MISMATCH"
         assert detail["received"] == "comment:0"
 
-    async def test_channel_reply_current_pin_is_201_and_lifts_soft_close(self, client: AsyncClient):
+    async def test_channel_reply_current_pin_is_201_and_stales_votes(self, client: AsyncClient):
         channel_id, root_id = await _soft_closed_channel_thread(client)
 
         state = await _close_state(client, root_id)
@@ -589,7 +592,8 @@ class TestChannelMessageReplyGating:
         assert resp.status_code == 201
 
         state_after = await _close_state(client, root_id)
-        assert state_after["soft_closed"] is False
+        assert state_after["current_vote_count"] == 0
+        assert state_after["soft_closed"] is True
 
 
 class TestThreePathSweep:

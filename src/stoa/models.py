@@ -618,8 +618,8 @@ class ThreadCloseVote(Base):
     comment #71 at vote", never "read through #71".
 
     A vote goes stale by construction: any thread event newer than its pin
-    makes it visibly about an older thread, so soft-close lifts on its own and
-    nobody has to declare the thread reopened.
+    makes it visibly about an older thread. Staleness alone does not lift a
+    soft-close that has already landed (#298).
     """
 
     __tablename__ = "thread_close_votes"

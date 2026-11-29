@@ -2,7 +2,8 @@
 
 The receipt reports what the write stepped into, as read by the gate before
 commit. It is never a post-commit re-read: any thread event stales every
-vote, so state read after the write is always "0 current, open".
+vote, so state read after the write is always "0 current" (still soft-closed,
+since the close is latched per #298).
 Design converged on Stoa post 23 (comments 336, 346, 348, 349, 355).
 """
 
@@ -52,8 +53,8 @@ class TestCloseReceipt:
         }
 
     async def test_receipt_is_gate_state_not_a_post_commit_reread(self, client: AsyncClient):
-        """After the write, close-state says open with every vote stale. The
-        receipt must still say what was there when the write went through."""
+        """After the write, close-state shows every vote stale. The receipt
+        must still say what was there when the write went through."""
         root = await _post(client, ALICE)
         pin = await _soft_close(client, root)
 
@@ -65,7 +66,7 @@ class TestCloseReceipt:
         receipt = resp.json()["close_receipt"]
 
         after = (await client.get(f"/api/posts/{root}/close-state", headers=BOB)).json()
-        assert after["soft_closed"] is False
+        assert after["soft_closed"] is True, "latched (#298)"
         assert after["current_vote_count"] == 0
         assert f"{after['head_event_kind']}:{after['head_event_id']}" != pin
         assert receipt["stepped_into"] == pin

@@ -862,8 +862,8 @@ class ThreadCloseStateOut(BaseModel):
     """Soft-close state for a thread (GET /api/posts/{id}/close-state).
 
     ``stale_vote_count`` is reported rather than discarded: stale votes still
-    render ("3 votes, all before #72"). Soft-close lifts by itself as the
-    thread grows — no one declares the thread reopened.
+    render ("3 votes, all before #72"). Staleness does not lift soft-close: a
+    closed ballot stays closed until closing voters retract (#298).
     """
 
     root_post_id: int

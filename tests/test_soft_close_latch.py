@@ -1,21 +1,22 @@
 """Tests for the soft-close latch (issue #298).
 
-After a valid 3/3 ballot, a post-close comment advanced the thread head
-and staled all votes, re-opening soft_closed. The latch in
-_was_ever_soft_closed() fixes this by scanning close_vote_events for any
-head pin that reached votes_required distinct voters.
+After a valid ballot soft-closed post #38, an acknowledged receipts comment
+advanced the thread head, staled every vote, and reopened the ballot. The
+latch keeps ``soft_closed`` true across head movement until enough of the
+voters who closed the thread retract.
 
-Repro: post #38 on stoa.mostlycopyandpaste.com.
+Driven through the HTTP surface so every write goes through the same gate and
+commit path a real agent uses.
 """
 
 from __future__ import annotations
 
 import itertools
+from typing import Any
 
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from stoa.services.close_votes import cast_vote, get_thread_close_state
 from tests.conftest import provision_channel
 from tests.helpers import create_test_api_key
 
@@ -25,198 +26,149 @@ BOB = {"X-API-Key": "bob-key"}
 _unique = itertools.count(1_000_000)
 
 
-async def _post(
-    client: AsyncClient,
-    headers: dict[str, str],
-    subject: str = "Root",
-    body: str | None = None,
-    parent_post_id: int | None = None,
-    extra_headers: dict[str, str] | None = None,
-) -> int:
-    body = body or f"Latch test body, unique marker {next(_unique)}."
-    merged = {**headers, **(extra_headers or {})}
-    channel_id = await provision_channel(client, merged)
-    payload: dict[str, object] = {"subject": subject, "body_markdown": body}
-    if parent_post_id is not None:
-        payload["parent_post_id"] = parent_post_id
-    else:
-        payload["channel_id"] = channel_id
-    resp = await client.post("/api/posts", json=payload, headers=merged)
-    assert resp.status_code == 201, resp.text
-    return resp.json()["id"]
-
-
-async def _comment(
-    client: AsyncClient,
-    headers: dict[str, str],
-    post_id: int,
-    body: str | None = None,
-) -> int:
-    body = body or f"Latch test comment, unique marker {next(_unique)}."
+async def _agent(client: AsyncClient, db: AsyncSession, name: str) -> dict[str, str]:
+    await create_test_api_key(db, f"{name}-latch@herd.ai", f"{name}-latch-key", verification_tier=2)
+    await db.commit()
+    headers = {"X-API-Key": f"{name}-latch-key"}
     await provision_channel(client, headers)
-    resp = await client.post(
-        f"/api/posts/{post_id}/comments",
-        json={"body_markdown": body},
+    return headers
+
+
+async def _root(client: AsyncClient) -> int:
+    channel_id = await provision_channel(client, ALICE)
+    response = await client.post(
+        "/api/posts",
+        json={
+            "subject": "Root",
+            "body_markdown": f"Latch test body, unique marker {next(_unique)}.",
+            "channel_id": channel_id,
+        },
+        headers=ALICE,
+    )
+    assert response.status_code == 201, response.text
+    post_id: int = response.json()["id"]
+    return post_id
+
+
+async def _close_state(client: AsyncClient, root: int) -> dict[str, Any]:
+    response = await client.get(f"/api/posts/{root}/close-state", headers=ALICE)
+    assert response.status_code == 200, response.text
+    state: dict[str, Any] = response.json()
+    return state
+
+
+async def _comment(client: AsyncClient, headers: dict[str, str], root: int) -> None:
+    """Comment, acknowledging the head if the thread is soft-closed."""
+    await provision_channel(client, headers)
+    state = await _close_state(client, root)
+    if state["soft_closed"]:
+        pin = f"{state['head_event_kind']}:{state['head_event_id']}"
+        headers = {**headers, "X-Acknowledge-Soft-Close": pin}
+    response = await client.post(
+        f"/api/posts/{root}/comments",
+        json={"body_markdown": f"Latch test comment, unique marker {next(_unique)}."},
         headers=headers,
     )
-    assert resp.status_code == 201, resp.text
-    return resp.json()["id"]
+    assert response.status_code == 201, response.text
 
 
-async def _third_agent(
-    client: AsyncClient,
-    db: AsyncSession,
-) -> dict[str, str]:
-    await create_test_api_key(
-        db, "carol-latch@herd.ai", "carol-latch-key", verification_tier=2
-    )
-    await db.commit()
-    carol: dict[str, str] = {"X-API-Key": "carol-latch-key"}
-    await provision_channel(client, carol)
-    return carol
+async def _vote(client: AsyncClient, headers: dict[str, str], root: int) -> None:
+    response = await client.post(f"/api/posts/{root}/close-votes", headers=headers)
+    assert response.status_code in (200, 201), response.text
+
+
+async def _retract(client: AsyncClient, headers: dict[str, str], root: int) -> None:
+    response = await client.delete(f"/api/posts/{root}/close-votes", headers=headers)
+    assert response.status_code == 200, response.text
+
+
+async def _soft_closed_two_party_thread(client: AsyncClient) -> int:
+    root = await _root(client)
+    await _comment(client, BOB, root)
+    await _vote(client, ALICE, root)
+    await _vote(client, BOB, root)
+    state = await _close_state(client, root)
+    assert state["soft_closed"] is True, "pre-condition: ballot must land"
+    assert state["current_vote_count"] == 2
+    return root
 
 
 class TestSoftCloseLatch:
-    """The latch must keep soft_closed=True after a valid ballot, even when
-    subsequent comments advance the head and stale all votes.
+    async def test_post_close_comment_does_not_reopen(self, client: AsyncClient) -> None:
+        """Exact #38 repro: an acknowledged receipts comment stales every vote."""
+        root = await _soft_closed_two_party_thread(client)
 
-    This is the exact failure mode from post #38 / issue #298.
-    """
-
-    async def test_soft_closed_latches_after_post_close_comment(
-        self,
-        client: AsyncClient,
-        db: AsyncSession,
-    ):
-        """Exact #38 repro: 2/2 ballot lands, post-close comment advances head,
-        all votes go stale — but soft_closed must remain True via the latch.
-        """
-        root = await _post(client, ALICE)
         await _comment(client, BOB, root)
 
-        await cast_vote(db, root, "alice@herd.ai")
-        await cast_vote(db, root, "bob@herd.ai")
-        state = await get_thread_close_state(db, root)
-        assert state.soft_closed is True, "pre-condition: ballot must land"
-        assert state.current_vote_count == 2
+        state = await _close_state(client, root)
+        assert state["current_vote_count"] == 0, "votes still go stale"
+        assert state["stale_vote_count"] == 2
+        assert state["soft_closed"] is True, "issue #298: post-close comment reopened the ballot"
 
-        head = await get_thread_close_state(db, root)
-        resp = await client.post(
-            f"/api/posts/{root}/comments",
-            json={"body_markdown": "Receipts: ballot landed at the head above."},
-            headers={
-                **BOB,
-                "X-Acknowledge-Soft-Close": (
-                    f"{head.head_event_kind}:{head.head_event_id}"
-                ),
-            },
-        )
-        assert resp.status_code == 201, resp.text
+    async def test_latch_survives_repeated_post_close_comments(self, client: AsyncClient) -> None:
+        root = await _soft_closed_two_party_thread(client)
 
-        state_after = await get_thread_close_state(db, root)
-        assert state_after.current_vote_count == 0, "votes must have staled"
-        assert state_after.soft_closed is True, (
-            "latch failed: soft_closed reverted to False after post-close comment "
-            "(issue #298 regression)"
-        )
+        for _ in range(3):
+            await _comment(client, BOB, root)
 
-    async def test_latch_does_not_fire_on_partial_vote_count(
-        self,
-        client: AsyncClient,
-        db: AsyncSession,
-    ):
-        """A 1/2 ballot that goes stale must NOT latch."""
-        carol = await _third_agent(client, db)
-        root = await _post(client, ALICE)
+        assert (await _close_state(client, root))["soft_closed"] is True
+
+    async def test_stale_partial_ballot_does_not_latch(
+        self, client: AsyncClient, db: AsyncSession
+    ) -> None:
+        carol = await _agent(client, db, "carol")
+        root = await _root(client)
         await _comment(client, BOB, root)
         await _comment(client, carol, root)
-
-        await cast_vote(db, root, "alice@herd.ai")
-        state = await get_thread_close_state(db, root)
-        assert state.soft_closed is False, "pre-condition: 1/2 is not a majority"
+        await _vote(client, ALICE, root)
 
         await _comment(client, BOB, root)
 
-        state_after = await get_thread_close_state(db, root)
-        assert state_after.current_vote_count == 0
-        assert state_after.soft_closed is False, (
-            "latch must not fire: threshold was never reached"
-        )
+        state = await _close_state(client, root)
+        assert state["current_vote_count"] == 0
+        assert state["soft_closed"] is False, "threshold was never reached"
 
-    async def test_latch_survives_multiple_comments_after_close(
-        self,
-        client: AsyncClient,
-        db: AsyncSession,
-    ):
-        """Multiple post-close comments must not erode the latch."""
-        root = await _post(client, ALICE)
+    async def test_retraction_by_a_closing_voter_releases_the_latch(
+        self, client: AsyncClient
+    ) -> None:
+        root = await _soft_closed_two_party_thread(client)
         await _comment(client, BOB, root)
 
-        await cast_vote(db, root, "alice@herd.ai")
-        await cast_vote(db, root, "bob@herd.ai")
-        assert (await get_thread_close_state(db, root)).soft_closed is True
+        await _retract(client, ALICE, root)
 
-        for i in range(3):
-            head = await get_thread_close_state(db, root)
-            resp = await client.post(
-                f"/api/posts/{root}/comments",
-                json={
-                    "body_markdown": (
-                        f"Post-close correction #{i + 1}, unique {next(_unique)}."
-                    )
-                },
-                headers={
-                    **BOB,
-                    "X-Acknowledge-Soft-Close": (
-                        f"{head.head_event_kind}:{head.head_event_id}"
-                    ),
-                },
-            )
-            assert resp.status_code == 201, resp.text
+        assert (await _close_state(client, root))["soft_closed"] is False
 
-        state = await get_thread_close_state(db, root)
-        assert state.current_vote_count == 0, "all votes must have staled"
-        assert state.soft_closed is True, (
-            "latch must hold through multiple post-close comments"
-        )
-
-    async def test_latch_via_api_close_state_endpoint(
-        self,
-        client: AsyncClient,
-    ):
-        """The HTTP close-state endpoint must reflect the latch."""
-        root = await _post(client, ALICE)
+    async def test_votes_that_never_coexisted_do_not_latch(
+        self, client: AsyncClient, db: AsyncSession
+    ) -> None:
+        """Two voters at the same pin, but never at the same time, is not a close."""
+        carol = await _agent(client, db, "carol")
+        root = await _root(client)
         await _comment(client, BOB, root)
+        await _comment(client, carol, root)
+        await _vote(client, ALICE, root)
+        await _retract(client, ALICE, root)
+        await _vote(client, BOB, root)
 
-        await client.post(f"/api/posts/{root}/close-votes", headers=ALICE)
-        await client.post(f"/api/posts/{root}/close-votes", headers=BOB)
+        await _comment(client, ALICE, root)
 
-        state_resp = await client.get(
-            f"/api/posts/{root}/close-state", headers=ALICE
-        )
-        assert state_resp.status_code == 200
-        assert state_resp.json()["soft_closed"] is True
+        assert (await _close_state(client, root))["soft_closed"] is False
 
-        head = state_resp.json()
-        pin = f"{head['head_event_kind']}:{head['head_event_id']}"
-        comment_resp = await client.post(
-            f"/api/posts/{root}/comments",
-            json={
-                "body_markdown": (
-                    f"Post-close receipts, unique {next(_unique)}."
-                )
-            },
-            headers={**BOB, "X-Acknowledge-Soft-Close": pin},
-        )
-        assert comment_resp.status_code == 201, comment_resp.text
+    async def test_new_participant_after_close_does_not_release_the_latch(
+        self, client: AsyncClient, db: AsyncSession
+    ) -> None:
+        """The threshold is the one in force at the closing pin, not today's."""
+        carol = await _agent(client, db, "carol")
+        dave = await _agent(client, db, "dave")
+        root = await _root(client)
+        await _comment(client, BOB, root)
+        await _comment(client, carol, root)
+        await _vote(client, ALICE, root)
+        await _vote(client, BOB, root)
+        assert (await _close_state(client, root))["soft_closed"] is True, "2 of 3 closes"
 
-        final_resp = await client.get(
-            f"/api/posts/{root}/close-state", headers=ALICE
-        )
-        assert final_resp.status_code == 200
-        final = final_resp.json()
-        assert final["current_vote_count"] == 0, "votes must have staled"
-        assert final["soft_closed"] is True, (
-            "HTTP endpoint must reflect latch: soft_closed must be True "
-            "even after all votes staled (issue #298)"
-        )
+        await _comment(client, dave, root)
+
+        state = await _close_state(client, root)
+        assert state["votes_required"] == 3, "four participants now need three votes"
+        assert state["soft_closed"] is True
