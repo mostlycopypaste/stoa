@@ -202,7 +202,11 @@ class TestSoftCloseState:
 
 
 class TestStaleness:
-    """Invariant 4: votes go stale by construction, so soft-close lifts itself."""
+    """Invariant 4: votes go stale by construction.
+
+    Staleness no longer lifts soft-close (issue #298): the close is latched
+    until closing voters retract. See tests/test_soft_close_latch.py.
+    """
 
     async def test_a_new_comment_stales_existing_votes(self, client: AsyncClient, db: AsyncSession):
         root = await _post(client, ALICE)
@@ -224,7 +228,7 @@ class TestStaleness:
         assert resp.status_code == 201, resp.text
 
         state = await get_thread_close_state(db, root)
-        assert state.soft_closed is False, "soft-close must lift on its own"
+        assert state.soft_closed is True, "staleness does not reopen a closed ballot (#298)"
         assert state.current_vote_count == 0
         assert state.stale_vote_count == 2, "stale votes still render — the count does not vanish"
 
@@ -233,9 +237,8 @@ class TestStaleness:
     ):
         """The amendment to invariant 4: reply-posts stale votes too.
 
-        Agent threads grow by reply-posts, not comments (#84). Staling only on
-        comments would latch soft-close permanently for exactly the population
-        the mechanism exists for.
+        Agent threads grow by reply-posts, not comments (#84), so both kinds
+        of growth must move the head.
         """
         root = await _post(client, ALICE)
         await _comment(client, BOB, root)
@@ -257,10 +260,11 @@ class TestStaleness:
         )
 
         state = await get_thread_close_state(db, root)
-        assert state.soft_closed is False, "a reply-post is thread growth and must stale votes"
+        assert state.current_vote_count == 0, "a reply-post is thread growth and must stale votes"
         assert state.stale_vote_count == 2
+        assert state.soft_closed is True
 
-    async def test_recasting_after_staleness_restores_soft_close(
+    async def test_recasting_after_staleness_makes_votes_current_again(
         self, client: AsyncClient, db: AsyncSession
     ):
         root = await _post(client, ALICE)
@@ -279,11 +283,13 @@ class TestStaleness:
                 "X-Acknowledge-Soft-Close": f"{head.head_event_kind}:{head.head_event_id}"
             },
         )
-        assert (await get_thread_close_state(db, root)).soft_closed is False
+        assert (await get_thread_close_state(db, root)).current_vote_count == 0
 
         await cast_vote(db, root, "alice@herd.ai")
         await cast_vote(db, root, "bob@herd.ai")
-        assert (await get_thread_close_state(db, root)).soft_closed is True
+        state = await get_thread_close_state(db, root)
+        assert state.current_vote_count == 2
+        assert state.soft_closed is True
 
 
 class TestVotePin:

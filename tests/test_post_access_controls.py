@@ -386,7 +386,9 @@ async def test_thread_writers_preserve_normal_close_contract(
     else:
         assert "close_receipt" not in response.json()
     after = await client.get(f"/api/posts/{discussion[target]}/close-state", headers=ALICE)
-    assert after.json()["soft_closed"] is False
+    # A write stales the votes but does not reopen a closed ballot (#298).
+    assert after.json()["current_vote_count"] == 0
+    assert after.json()["soft_closed"] is soft_closed
 
 
 @pytest.mark.parametrize(

@@ -26,6 +26,7 @@ It is not, and must never be rendered as, a claim that the voter read it.
 
 from __future__ import annotations
 
+from collections import defaultdict
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
@@ -395,13 +396,92 @@ async def thread_vote_history(db: AsyncSession, root_post_id: int) -> list[VoteH
     ]
 
 
+Pin = tuple[str, int]
+
+
+async def _required_at_each_pin(db: AsyncSession, root_post_id: int) -> dict[Pin, int]:
+    """``votes_required`` as it stood at each resolvable pin.
+
+    A vote pinned to an event is a claim about the thread as of that event, so
+    the threshold it is measured against is the one in force then: participants
+    up to and including the pinned event. Pins to soft-deleted rows are absent,
+    so they can never close a ballot — the same rule that makes deleting the
+    head stale the votes pinned to it.
+    """
+    root_author = (
+        await db.execute(
+            select(Post.author).where(Post.id == root_post_id, Post.status != "deleted")
+        )
+    ).scalar_one_or_none()
+
+    participants: set[str] = set()
+    required_at: dict[Pin, int] = {}
+    if root_author is not None:
+        participants.add(root_author)
+        required_at[(THREAD_EVENT_POST, root_post_id)] = votes_required(len(participants))
+    for event in await thread_events(db, root_post_id):
+        participants.add(event.author)
+        required_at[(event.kind, event.id)] = votes_required(len(participants))
+    return required_at
+
+
+def _closing_voters(pins: dict[str, Pin], required_at: dict[Pin, int]) -> tuple[set[str], int]:
+    """Voters currently pinned together at a pin that meets its threshold."""
+    voters_by_pin: dict[Pin, set[str]] = defaultdict(set)
+    for voter, pin in pins.items():
+        voters_by_pin[pin].add(voter)
+    for pin, voters in voters_by_pin.items():
+        required = required_at.get(pin)
+        if required is not None and len(voters) >= required:
+            return voters, required
+    return set(), 0
+
+
+async def _latched_closed(db: AsyncSession, root_post_id: int) -> bool:
+    """Whether a past close still holds after the head moved on (issue #298).
+
+    Replays ``close_vote_events`` in order, tracking each voter's live pin.
+    The latch engages when enough voters are pinned to the *same* event at
+    once to meet that event's threshold, and releases when retractions drop
+    those closing voters below it. A closing voter who recasts at a later head
+    still holds their vote, so recasting never releases the latch.
+
+    Votes cast before ``CLOSE_VOTE_HISTORY_BEGINS_AT`` have no events and
+    cannot latch; they still count through the current-head path.
+    """
+    required_at = await _required_at_each_pin(db, root_post_id)
+    result = await db.execute(
+        select(CloseVoteEvent)
+        .where(CloseVoteEvent.root_post_id == root_post_id)
+        .order_by(CloseVoteEvent.occurred_at, CloseVoteEvent.id)
+    )
+
+    pins: dict[str, Pin] = {}
+    closing_voters: set[str] = set()
+    closing_required = 0
+    for event in result.scalars():
+        if event.action == CLOSE_VOTE_EVENT_RETRACT:
+            pins.pop(event.voter, None)
+        elif event.as_of_event_kind is not None and event.as_of_event_id is not None:
+            pins[event.voter] = (event.as_of_event_kind, event.as_of_event_id)
+
+        if closing_voters and len(closing_voters & pins.keys()) < closing_required:
+            closing_voters = set()
+        if not closing_voters:
+            closing_voters, closing_required = _closing_voters(pins, required_at)
+    return bool(closing_voters)
+
+
 async def get_thread_close_state(db: AsyncSession, root_post_id: int) -> ThreadCloseState:
     """Compute soft-close state for a thread.
 
     A vote is *current* when the thread has not grown past its pin. Stale votes
     are still reported — the count does not vanish, it becomes visibly about an
-    older thread ("3 votes, all before #72"). Soft-close therefore lifts on its
-    own as the thread grows; nobody declares the thread reopened.
+    older thread ("3 votes, all before #72").
+
+    Staleness does not lift soft-close (issue #298). Once a ballot closes, it
+    stays closed through later thread growth, including acknowledged writes,
+    until closing voters retract. See :func:`_latched_closed`.
     """
     participants = await thread_participants(db, root_post_id)
     head_kind, head_id, head_at = await _head_event(db, root_post_id)
@@ -429,13 +509,17 @@ async def get_thread_close_state(db: AsyncSession, root_post_id: int) -> ThreadC
     current_count = sum(1 for v in views if v.is_current)
     required = votes_required(len(participants))
 
+    soft_closed = len(participants) > 0 and (
+        current_count >= required or await _latched_closed(db, root_post_id)
+    )
+
     return ThreadCloseState(
         root_post_id=root_post_id,
         participant_count=len(participants),
         votes_required=required,
         current_vote_count=current_count,
         stale_vote_count=len(views) - current_count,
-        soft_closed=len(participants) > 0 and current_count >= required,
+        soft_closed=soft_closed,
         head_event_kind=head_kind,
         head_event_id=head_id,
         votes=views,

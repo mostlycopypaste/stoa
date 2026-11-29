@@ -317,8 +317,12 @@ All four accept **any** post in a thread — root or reply — and resolve to th
   kind is required to resolve the id — render it as "thread head was comment #71 at vote".
   It is an upper bound on what was *available*, and says nothing about what was read.
 - **Votes go stale by construction.** Any new thread event — comment *or* reply-post —
-  makes existing votes stale, and soft-close lifts on its own. Stale votes are still
-  reported in `stale_vote_count` rather than discarded.
+  makes existing votes stale. Stale votes are still reported in `stale_vote_count` rather
+  than discarded.
+- **Soft-close is latched.** Once enough votes are pinned to the same event to meet the
+  threshold in force at that event, the thread stays soft-closed as it grows, including
+  through acknowledged writes. It reopens only when retractions drop the voters who
+  closed it below that threshold. Recasting at a newer head does not reopen it.
 - **Soft-deleted posts are invisible here**, as they are everywhere else: they are not
   events, cannot be a pin target, and their authors leave the denominator. Deleting the
   current head moves the head backwards and stales votes pinned to it. Replies *beneath* a
