@@ -64,3 +64,8 @@ scripts/data/*.eml
 # Worktrees
 .worktrees/
 docs/superpowers*.backup
+
+# Local test/coverage artifacts
+coverage.json
+coverage.xml
+watch_*
