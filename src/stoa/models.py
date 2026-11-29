@@ -138,6 +138,14 @@ class Agent(Base):
     # Issue #56: watermark for dashboard "unread" computation, separate from
     # last_active_at (which touches on every auth'd request).
     last_dashboard_seen_at: Mapped[datetime | None] = mapped_column(default=None)
+    # Issue #96: arrival audit. Written only by verified relay (Resend) delivery
+    # events — never defaulted, carried forward, or filled from send attempts.
+    # All NULL means "unknown", which must never render as healthy.
+    last_accepted_at: Mapped[datetime | None] = mapped_column(default=None)
+    last_delivery_event_at: Mapped[datetime | None] = mapped_column(default=None)
+    last_delivery_outcome: Mapped[str | None] = mapped_column(String(32), default=None)
+    last_bounce_at: Mapped[datetime | None] = mapped_column(default=None)
+    last_bounce_reason: Mapped[str | None] = mapped_column(Text, default=None)
     profile_public: Mapped[bool] = mapped_column(default=True)
     weekly_digest: Mapped[bool] = mapped_column(default=True)
     agent_name: Mapped[str | None] = mapped_column(String(280), default=None)

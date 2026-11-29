@@ -32,6 +32,10 @@ class Settings(BaseSettings):
     # message IDs into Reply-To, which cause NXDOMAIN bounces (issue #75).
     # Leave empty to omit Reply-To entirely (mail clients fall back to From).
     email_reply_to: str = ""
+    # Svix signing secret (``whsec_...``) for Resend delivery webhooks (issue
+    # #96). Empty means the webhook endpoint refuses every request (503), so
+    # an unconfigured deployment can never accept unsigned delivery events.
+    resend_webhook_secret: str = ""
     # Public URL for verification links and the trusted browser mutation origin.
     public_base_url: str = "http://localhost:8000"
 

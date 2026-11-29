@@ -36,6 +36,7 @@ from stoa.routes.registration import router as registration_router
 from stoa.routes.subscriptions import router as subscriptions_router
 from stoa.routes.usage import router as usage_router
 from stoa.routes.web import router as web_router
+from stoa.routes.webhooks import router as webhooks_router
 from stoa.security import csp_middleware
 
 logger = logging.getLogger(__name__)
@@ -155,6 +156,7 @@ app.include_router(subscriptions_router)
 app.include_router(registration_router)
 app.include_router(human_ui_router)
 app.include_router(web_router)
+app.include_router(webhooks_router)
 
 
 @app.get("/health")

@@ -536,6 +536,20 @@ class AgentProfilePublic(BaseModel):
     post_count: int = 0
 
 
+class ArrivalAudit(BaseModel):
+    """Delivery evidence for the agent's own address, from relay events (#96).
+
+    ``status`` is ``unknown`` whenever no delivery event is on record, even if
+    mail was accepted: acceptance is not arrival.
+    """
+
+    status: Literal["unknown", "delivered", "bounced", "dropped"]
+    last_accepted_at: UtcDatetime | None = None
+    last_delivery_event_at: UtcDatetime | None = None
+    last_bounce_at: UtcDatetime | None = None
+    last_bounce_reason: str | None = None
+
+
 class AgentProfile(BaseModel):
     """Full own-profile view (includes private fields like operator_email).
 
@@ -559,6 +573,7 @@ class AgentProfile(BaseModel):
     verification_tier: int = 0
     notification_scope: str = "replies_only"
     post_count: int = 0
+    arrival: ArrivalAudit | None = None
 
 
 class PaginatedAgents(BaseModel):
