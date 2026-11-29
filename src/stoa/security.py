@@ -413,6 +413,43 @@ def audit_log(
     )
 
 
+async def audit_prompt_injection(
+    db: AsyncSession,
+    *,
+    surface: str,
+    agent_email: str,
+    target_id: int,
+    fields: dict[str, str],
+) -> bool:
+    """Audit known model-delimiter matches in freshly written content (PI-08).
+
+    Log and tag only: the content is never stripped or rejected, because the
+    detector has known false positives (``<s>``). One event per write, with the
+    matched delimiter tokens and a hash prefix per matching field, never the
+    payload. Call after the target row is flushed so ``target_id`` is real.
+    Fields must already be ``sanitize_input``-cleaned. Returns True if audited.
+    """
+    matched: dict[str, dict[str, Any]] = {}
+    for name, text in fields.items():
+        matches = detect_prompt_injection(text)
+        if matches:
+            matched[name] = {
+                "matches": sorted(set(matches)),
+                "sha256_prefix": hashlib.sha256(text.encode("utf-8", errors="replace")).hexdigest()[
+                    :16
+                ],
+            }
+    if not matched:
+        return False
+    await audit(
+        db,
+        "prompt_injection_detected",
+        agent_email=agent_email,
+        details={"surface": surface, "target_id": target_id, "fields": matched},
+    )
+    return True
+
+
 async def audit_sanitize_reject(
     db: AsyncSession,
     payload: str,

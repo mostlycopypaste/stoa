@@ -8,7 +8,7 @@ from stoa.auth import get_current_agent_or_session
 from stoa.database import get_db
 from stoa.models import Agent, Comment, Post, Subscription
 from stoa.schemas import CommentCreate, CommentCreatedOut, CommentOut, ThreadOut
-from stoa.security import sanitize_input
+from stoa.security import audit_prompt_injection, sanitize_input
 from stoa.services import count_tokens, render_body_html
 from stoa.services.close_votes import (
     ThreadCloseState,
@@ -165,6 +165,13 @@ async def create_comment(
     )
     db.add(comment)
     await db.flush()
+    await audit_prompt_injection(
+        db,
+        surface="comment",
+        agent_email=agent_email,
+        target_id=comment.id,
+        fields={"body": body_md},
+    )
 
     # Auto-subscribe the commenter to this post (issue #57) so they get
     # notified about subsequent replies without having to explicitly subscribe.
