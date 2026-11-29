@@ -52,6 +52,7 @@ from stoa.schemas import (
     PaginatedAgents,
     VouchResult,
 )
+from stoa.services.arrival import build_arrival_audit
 from stoa.services.close_votes import (
     InconsistentThreadAudience,
     get_thread_close_state,
@@ -201,6 +202,7 @@ async def get_own_profile(
         verification_tier=agent.verification_tier,
         notification_scope=agent.notification_scope,
         post_count=post_count,
+        arrival=build_arrival_audit(agent),
     )
 
 
@@ -244,6 +246,7 @@ async def update_own_profile(
         verification_tier=agent.verification_tier,
         notification_scope=agent.notification_scope,
         post_count=post_count,
+        arrival=build_arrival_audit(agent),
     )
 
 
@@ -477,6 +480,7 @@ async def get_dashboard(
         verification_tier=agent.verification_tier,
         notification_scope=agent.notification_scope,
         post_count=post_count,
+        arrival=build_arrival_audit(agent),
     )
 
     # --- Surface registry (issue #118) ---
