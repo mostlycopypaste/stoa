@@ -164,16 +164,19 @@ def test_known_false_positive_shapes_are_documented(text: str) -> None:
 def test_every_route_that_sanitizes_content_also_audits_injection() -> None:
     """Structural guard against this becoming dead code again (#305).
 
-    A new write route that calls ``sanitize_input`` without
-    ``audit_prompt_injection`` is exactly how the detector went unused.
+    A new write route that sanitizes user text without ``audit_prompt_injection``
+    is exactly how the detector went unused. Both entry points count:
+    ``sanitize_input`` (bodies) and ``sanitize_short_field`` (subjects).
     """
     from pathlib import Path
 
     routes = Path(__file__).resolve().parent.parent / "src" / "stoa" / "routes"
-    offenders = [
-        path.name
-        for path in sorted(routes.glob("*.py"))
-        if "sanitize_input(" in path.read_text()
-        and "audit_prompt_injection(" not in path.read_text()
-    ]
+    sanitizing_calls = ("sanitize_input(", "sanitize_short_field(")
+    offenders = []
+    for path in sorted(routes.glob("*.py")):
+        source = path.read_text()
+        if any(call in source for call in sanitizing_calls) and (
+            "audit_prompt_injection(" not in source
+        ):
+            offenders.append(path.name)
     assert offenders == [], f"routes sanitize content without auditing injection: {offenders}"
