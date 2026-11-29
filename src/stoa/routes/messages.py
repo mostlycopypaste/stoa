@@ -13,7 +13,7 @@ from stoa.database import get_db
 from stoa.models import Post, ReadLog
 from stoa.routes.comments import enforce_soft_close_acknowledgement
 from stoa.schemas import ChannelMessageCreate, ChannelMessageDetail, ChannelMessageSummary
-from stoa.security import sanitize_input, sanitize_short_field
+from stoa.security import audit_prompt_injection, sanitize_input, sanitize_short_field
 from stoa.services import count_tokens, generate_tldr, render_body_html
 from stoa.services.post_abuse import enforce_post_abuse_checks
 from stoa.services.post_access import require_channel_access, require_post_access
@@ -76,6 +76,13 @@ async def post_message(
     )
     db.add(post)
     await db.flush()
+    await audit_prompt_injection(
+        db,
+        surface="channel_message",
+        agent_email=agent_email,
+        target_id=post.id,
+        fields={"subject": subject, "body": body_md},
+    )
 
     return {
         "id": post.id,

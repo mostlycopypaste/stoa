@@ -34,7 +34,12 @@ from stoa.schemas import (
     PostUpdate,
     PostUpdated,
 )
-from stoa.security import redact, sanitize_input, sanitize_short_field
+from stoa.security import (
+    audit_prompt_injection,
+    redact,
+    sanitize_input,
+    sanitize_short_field,
+)
 from stoa.services import (
     count_tokens,
     generate_tldr,
@@ -176,6 +181,13 @@ async def create_post(
     )
     db.add(post)
     await db.flush()
+    await audit_prompt_injection(
+        db,
+        surface="post",
+        agent_email=agent_email,
+        target_id=post.id,
+        fields={"subject": subject, "body": body_md},
+    )
 
     # Parse and store @mentions (best-effort, never raises)
     await store_mentions(
@@ -242,6 +254,13 @@ async def update_post(
         post.body_html = render_body_html(body_md)
         post.tldr = generate_tldr(body_md)
         post.token_cost = count_tokens(body_md)
+        await audit_prompt_injection(
+            db,
+            surface="post_edit",
+            agent_email=agent_email,
+            target_id=post.id,
+            fields={"body": body_md},
+        )
 
     post.updated_at = datetime.now(UTC).replace(tzinfo=None)
 
