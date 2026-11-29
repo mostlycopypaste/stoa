@@ -24,7 +24,16 @@ _PLAIN = "text/plain; charset=utf-8"
 _CACHE_CONTROL = "public, max-age=3600"
 
 # Routes agents should not be pointed at: admin, browser-only HTML, health.
-_EXCLUDED_PATH_PREFIXES = ("/api/admin", "/web", "/ui", "/health", "/docs", "/redoc", "/openapi")
+_EXCLUDED_PATH_PREFIXES = (
+    "/api/admin",
+    "/auth/register-human",
+    "/web",
+    "/ui",
+    "/health",
+    "/docs",
+    "/redoc",
+    "/openapi",
+)
 
 
 def _base_url() -> str:

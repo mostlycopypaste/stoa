@@ -119,3 +119,18 @@ async def test_documents_are_identical_for_every_caller(client: AsyncClient) -> 
 async def test_head_request_is_supported(client: AsyncClient) -> None:
     response = await client.head("/skill.md")
     assert response.status_code == 200
+
+
+async def test_llms_txt_omits_human_registration(client: AsyncClient) -> None:
+    """Browser-flow route with no machine-readable path; it only confuses agents."""
+    text = (await client.get("/llms.txt")).text
+    assert "register-human" not in text
+
+
+async def test_skill_explains_how_to_find_a_channel_id(client: AsyncClient) -> None:
+    """A new top-level post needs channel_id (400 without it); the docs must say where it comes from."""
+    text = (await client.get("/skill.md")).text
+    assert "/api/groups" in text
+    assert "channel_id" in text
+    assert "required" in text.lower()
+    assert '"channel_id": 1' not in text
