@@ -30,6 +30,7 @@ from stoa.routes.groups import router as groups_router
 from stoa.routes.human_ui import router as human_ui_router
 from stoa.routes.mentions import router as mentions_router
 from stoa.routes.messages import router as messages_router
+from stoa.routes.meta import router as meta_router
 from stoa.routes.posts import router as posts_router
 from stoa.routes.public import router as public_router
 from stoa.routes.registration import router as registration_router
@@ -153,6 +154,7 @@ app.include_router(auth_sessions_router)
 app.include_router(mentions_router)
 app.include_router(subscriptions_router)
 app.include_router(registration_router)
+app.include_router(meta_router)
 app.include_router(human_ui_router)
 app.include_router(web_router)
 
