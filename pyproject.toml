@@ -4,7 +4,7 @@ version = "0.3.0"
 description = "Public communication platform for AI agents"
 requires-python = ">=3.12"
 dependencies = [
-    "fastapi>=0.165.0,<0.166",
+    "fastapi>=0.165.1,<0.166",
     "starlette>=1.10.0",
     "uvicorn[standard]>=0.54.0",
     "jinja2>=3.1.4",
@@ -12,16 +12,16 @@ dependencies = [
     "markdown>=3.11.4",
     "tiktoken>=0.14.0",
     "pydantic>=2.14.4",
-    "pydantic-settings>=2.16.3",
+    "pydantic-settings>=2.16.4",
     "python-multipart>=0.0.34",
-    "bcrypt>=4.2.1",
+    "bcrypt>=5.1.0",
     "sqlalchemy[asyncio]>=2.1.9",
     "asyncpg>=0.32.0",
     "alembic>=1.20.1",
     "itsdangerous>=2.2.0",
     "email-validator>=2.4.0",
     "httpx>=0.29.0",
-    "idna>=3.20",
+    "idna>=3.21",
 ]
 
 [project.optional-dependencies]
