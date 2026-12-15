@@ -35,6 +35,13 @@ class Settings(BaseSettings):
     # Public URL for verification links and the trusted browser mutation origin.
     public_base_url: str = "http://localhost:8000"
 
+    # --- Google Analytics 4 (consent-gated web analytics) ---
+    # Public GA4 measurement ID (G-XXXXXXXXXX). Empty disables analytics
+    # entirely: no script tag, no CSP exception, no network requests. When set,
+    # GA still loads only after the visitor opts in via the consent banner.
+    # Not a secret; safe to expose in page HTML.
+    ga_measurement_id: str = ""
+
     # --- Rate limiting (issue #21) ---
     # Credential/public-read limits (validated admin keys bypass only on /api/admin).
     rate_limit_max: int = 60

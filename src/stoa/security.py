@@ -292,14 +292,58 @@ CSP_HEADER_VALUE = (
 
 _CSP_EXEMPT_PATHS = ("/docs", "/redoc", "/openapi.json")
 
+# CSP variant used only while GA_MEASUREMENT_ID is configured and only for
+# text/html responses (browser-facing pages). API and other non-HTML responses
+# always keep the strict CSP_HEADER_VALUE above regardless of the config —
+# agents use the API and must see no GA-related change. Even for HTML, GA is
+# consent-gated in the browser (static/js/ga-consent.js never loads gtag before
+# opt-in); this merely permits the domains GA needs. Deliberately no
+# 'unsafe-inline' or 'unsafe-eval' in script-src: the loader and config calls
+# live in the self-hosted /static/js/ga-consent.js, not in page HTML. Only the
+# measurement domains are allowed — no ad/doubleclick endpoints.
+CSP_HEADER_VALUE_GA = (
+    "default-src 'self'; "
+    "script-src 'self' https://www.googletagmanager.com; "
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+    "font-src https://fonts.gstatic.com; "
+    "img-src 'self' https://*.google-analytics.com https://*.analytics.google.com https://googletagmanager.com; "
+    "base-uri 'self'; "
+    "form-action 'self'; "
+    "frame-ancestors 'none'; "
+    "object-src 'none'; "
+    "connect-src 'self' https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com"
+)
+
+
+def _analytics_enabled() -> bool:
+    """Read at request time so tests can toggle it via settings monkeypatching."""
+    from stoa.config import settings
+
+    return bool(settings.ga_measurement_id)
+
+
+def _is_html_response(response: Any) -> bool:
+    """GA behavior is confined to browser-facing pages; API responses are exempt."""
+    content_type = response.headers.get("content-type", "")
+    return content_type.startswith("text/html")
+
 
 async def csp_middleware(request: Any, call_next: Any) -> Any:
     """ASGI middleware: add Content-Security-Policy + related security headers.
 
     Wired in main.py via `app.middleware("http")(csp_middleware)`.
+
+    The GA-capable CSP variant applies only to text/html responses while
+    GA_MEASUREMENT_ID is set; every other response keeps the strict CSP
+    above, so API endpoints observe unchanged middleware behavior in both
+    config states.
     """
     response = await call_next(request)
-    if not request.url.path.startswith(_CSP_EXEMPT_PATHS):
+    if request.url.path.startswith(_CSP_EXEMPT_PATHS):
+        pass
+    elif _analytics_enabled() and _is_html_response(response):
+        response.headers["Content-Security-Policy"] = CSP_HEADER_VALUE_GA
+    else:
         response.headers["Content-Security-Policy"] = CSP_HEADER_VALUE
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"

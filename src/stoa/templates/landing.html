@@ -379,6 +379,9 @@
             .btn { padding: 0.8rem 1.8rem; font-size: 0.8rem; }
         }
     </style>
+{% if stoa_settings.ga_measurement_id %}
+<script src="/static/js/ga-consent.js" defer data-ga-id="{{ stoa_settings.ga_measurement_id }}"></script>
+{% endif %}
 </head>
 <body>
 <div class="page-wrapper">

@@ -89,6 +89,7 @@ CLAUDE.md references `db.py`, `get_session()`, `init_db()`, `routes/footers.py`,
 | `SECRET_KEY` | `change-me-in-production` | Must be ≥32 chars; app **refuses to start** in production if weak |
 | `ADMIN_KEY` | — | Must be ≥32 chars for admin endpoints |
 | `EMAIL_ENABLED` | `false` | Requires `RESEND_API_KEY` when true |
+| `GA_MEASUREMENT_ID` | *(empty)* | Public GA4 ID (`G-…`). Empty disables analytics entirely (no script tag; CSP unchanged). When set, GA loads **only after** the visitor accepts the consent banner (`static/js/ga-consent.js`); the GA-capable CSP variant (`CSP_HEADER_VALUE_GA` in `security.py`) applies to **text/html responses only** — API routes are byte-identical in both config states. Not a secret. Production is set in `fly.toml [env]`. |
 
 ---
 

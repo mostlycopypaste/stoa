@@ -4,6 +4,9 @@ primary_region = "lax"
 [env]
   APP_ENV = "production"
   PUBLIC_BASE_URL = "https://stoa.mostlycopyandpaste.com"
+  # Public GA4 measurement ID. Analytics is consent-gated client-side; delete
+  # this line (or leave blank) to disable analytics and restore the strict CSP.
+  GA_MEASUREMENT_ID = "G-3PBSHZ8JWT"
 
 [build]
 
