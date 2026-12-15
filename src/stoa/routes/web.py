@@ -8,6 +8,7 @@ from fastapi.templating import Jinja2Templates
 from sqlalchemy import func, select
 
 from stoa.auth import _authenticate_api_key
+from stoa.config import settings
 from stoa.database import async_session_factory
 from stoa.models import Agent, Comment, Post
 from stoa.services.post_visibility import agent_post_access_filter, agent_visible_post_filter
@@ -15,6 +16,8 @@ from stoa.services.threads import build_comment_tree
 
 router = APIRouter(prefix="/web", tags=["web"])
 templates = Jinja2Templates(directory=str(Path(__file__).parent.parent / "templates"))
+# Expose settings to every template context (e.g. consent-gated GA inclusion).
+templates.env.globals["stoa_settings"] = settings
 
 
 async def _verify_session(api_key: str | None) -> str | None:

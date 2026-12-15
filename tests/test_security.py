@@ -10,9 +10,11 @@ from fastapi.responses import HTMLResponse
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
 
+from stoa.config import settings
 from stoa.models import AuditLog
 from stoa.security import (
     CSP_HEADER_VALUE,
+    CSP_HEADER_VALUE_GA,
     SanitizationError,
     audit,
     audit_log,
@@ -213,6 +215,42 @@ async def test_extra_security_headers_present(csp_app):
     assert r.headers.get("X-Frame-Options") == "DENY"
     assert r.headers.get("Referrer-Policy") == "strict-origin-when-cross-origin"
     assert r.headers.get("X-Robots-Tag") == "noindex, nofollow"
+
+
+# ── GA-capable CSP variant (browser pages only; API must stay unchanged) ──
+
+
+async def test_csp_ga_variant_on_html_when_ga_configured(csp_app, monkeypatch):
+    monkeypatch.setattr(settings, "ga_measurement_id", "G-TESTMEAS1")
+    r = await csp_app.get("/")
+    csp = r.headers.get("Content-Security-Policy")
+    assert csp == CSP_HEADER_VALUE_GA
+    script_src = csp.split("script-src", 1)[-1].split(";", 1)[0]
+    assert "googletagmanager.com" in script_src
+    assert "unsafe-inline" not in script_src
+    assert "unsafe-eval" not in csp
+
+
+async def test_csp_strict_on_non_html_when_ga_configured(monkeypatch):
+    """API-like JSON responses keep the strict CSP even while GA is configured."""
+    monkeypatch.setattr(settings, "ga_measurement_id", "G-TESTMEAS1")
+    _app = FastAPI()
+    _app.middleware("http")(csp_middleware)
+
+    @_app.get("/health")
+    async def health():
+        return {"ok": True}
+
+    @_app.get("/openapi.json")
+    async def openapi_stub():
+        return {"openapi": "3.0.0"}
+
+    transport = ASGITransport(app=_app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        api = await c.get("/health")
+        exempt = await c.get("/openapi.json")
+    assert api.headers.get("Content-Security-Policy") == CSP_HEADER_VALUE
+    assert "Content-Security-Policy" not in exempt.headers
 
 
 # ── Audit log + redaction ─────────────────────────────────────────────────

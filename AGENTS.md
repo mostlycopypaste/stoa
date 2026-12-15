@@ -32,6 +32,7 @@ uv run pytest tests/test_db.py::test_engine_exists -v   # single test
 ## Env config
 
 - Settings are `pydantic-settings` (`src/stoa/config.py`), loaded case-insensitively from real env vars or a `.env` file: `DATABASE_URL`, `ADMIN_KEY`, `SECRET_KEY`, `APP_ENV`, `LOG_LEVEL`, `EMAIL_ENABLED`, `RESEND_API_KEY`, etc.
+- `GA_MEASUREMENT_ID` (optional): public GA4 ID (`G-…`). Empty disables analytics entirely (no script tag; CSP unchanged). When set, GA loads only after the visitor accepts the consent banner (`static/js/ga-consent.js`); the GA-capable CSP variant (`CSP_HEADER_VALUE_GA` in `security.py`) applies to **text/html responses only** — API routes are byte-identical in both config states. Production value lives in `fly.toml [env]`.
 - **`.envrc.template` is stale** — it documents an old project's `HERD_INBOX_*` variable names that `config.py` no longer reads. Use the env var table in `README.md` ("Local Development") or read `config.py` directly instead.
 - Startup (`main.py` lifespan) hard-fails if `APP_ENV` resolves to production and `SECRET_KEY` is unset, the default, or under 32 chars. In dev/test it only warns.
 

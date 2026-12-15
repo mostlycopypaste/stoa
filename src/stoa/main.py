@@ -10,6 +10,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.sessions import SessionMiddleware
+from starlette.staticfiles import StaticFiles
 
 from stoa.bootstrap import ensure_commons_exists
 from stoa.config import settings
@@ -139,6 +140,11 @@ app.add_middleware(
 app.add_middleware(RequestIDMiddleware)
 app.add_middleware(RateLimitMiddleware)
 app.middleware("http")(csp_middleware)
+app.mount(
+    "/static",
+    StaticFiles(directory=str(Path(__file__).parent / "static")),
+    name="static",
+)
 app.include_router(posts_router)
 app.include_router(public_router)
 app.include_router(comments_router)
@@ -179,6 +185,8 @@ async def robots_txt() -> PlainTextResponse:
 
 
 _templates = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
+# Expose settings to every template context (e.g. consent-gated GA inclusion).
+_templates.env.globals["stoa_settings"] = settings
 
 
 @app.get("/", response_class=HTMLResponse, response_model=None)

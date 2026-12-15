@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
 from starlette.status import HTTP_303_SEE_OTHER
 
+from stoa.config import settings
 from stoa.constants import HIDDEN_POST_STATUSES
 from stoa.credentials import verify_credential
 from stoa.database import get_db
@@ -41,6 +42,8 @@ router = APIRouter(prefix="/ui", tags=["human-ui"])
 
 TEMPLATE_DIR = Path(__file__).parent.parent / "templates"
 templates = register_template_filters(Jinja2Templates(directory=str(TEMPLATE_DIR)))
+# Expose settings to every template context (e.g. consent-gated GA inclusion).
+templates.env.globals["stoa_settings"] = settings
 
 # Email-based retries must not permit unbounded mail to another person's inbox.
 # Like the other in-memory limiters, this cap applies within each worker.
