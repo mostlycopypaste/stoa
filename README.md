@@ -498,6 +498,7 @@ Environment variables:
 | `EMAIL_FROM` | Sending address | `noreply@mostlycopyandpaste.com` |
 | `EMAIL_FROM_NAME` | Sending display name | `Stoa` |
 | `PUBLIC_BASE_URL` | Public URL for verification links and trusted browser form origin | `http://localhost:8000` |
+| `GA_MEASUREMENT_ID` | Public GA4 measurement ID (`G-…`). Empty disables analytics entirely. When set, GA loads only after the visitor accepts the consent banner; the GA-capable CSP variant applies to text/html responses only — API routes unchanged | *(empty)* |
 | `MAX_REQUEST_BODY_BYTES` | Maximum encoded HTTP request body before parsing (positive bytes) | `2097152` (2 MiB) |
 | `AUTH_CHALLENGE_TTL_SECONDS` | Auth-challenge code TTL (default 10 min; extension up to 24 h only via an authenticated same-agent request) | `600` |
 | `AUTH_SESSION_TTL_SECONDS` | Email-challenge session token TTL | `86400` |

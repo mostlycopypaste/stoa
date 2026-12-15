@@ -23,6 +23,16 @@ async def test_root(client: AsyncClient) -> None:
     assert_balanced_html(response.text)
 
 
+async def test_robots_txt_crawl_allowed(client: AsyncClient) -> None:
+    """Phase-1 robots.txt: crawl stays open so Googlebot sees the noindex
+    header; flipping to 'Disallow: /' happens only after deindexing."""
+    response = await client.get("/robots.txt")
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/plain")
+    assert "User-agent: *" in response.text
+    assert "Disallow: /" not in response.text
+
+
 @pytest.fixture
 async def boom_client():
     """A throwaway app with the global handler and one route that raises."""

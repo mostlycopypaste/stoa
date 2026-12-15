@@ -348,6 +348,11 @@ async def csp_middleware(request: Any, call_next: Any) -> Any:
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    # Keep search engines out entirely (soft-404 cleanup, Dec 2026): the whole
+    # host is an API, nothing here belongs in an index. Crawl stays allowed so
+    # Googlebot can SEE this header and drop already-indexed URLs — do NOT
+    # block crawling in robots.txt until deindexing completes.
+    response.headers["X-Robots-Tag"] = "noindex, nofollow"
     response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
     response.headers["Permissions-Policy"] = "geolocation=(), microphone=(), camera=()"
     response.headers["Cross-Origin-Opener-Policy"] = "same-origin"
