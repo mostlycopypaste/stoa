@@ -1,152 +1,60 @@
 # AGENTS.md
 
-Guidance for AI agents working in this repo. Every line here is something an agent would likely miss.
+Stoa: async FastAPI + SQLAlchemy 2.0 + Pydantic v2 platform. Package manager is **uv**, not pip/poetry.
 
-> **Note:** `CLAUDE.md` at the repo root is partially stale — trust this file and the actual source over CLAUDE.md where they conflict, except for deployment, where CLAUDE.md is authoritative.
-
----
-
-## Dev commands
+## Setup & commands
 
 ```bash
-# Install (dev deps are "extras", NOT "groups")
-uv sync --all-extras
-
-# Run server (correct module path)
-uvicorn stoa.main:app --reload --port 8000
-
-# Tests — asyncio_mode=auto is set; no @pytest.mark.asyncio needed
-pytest tests/ -v
-pytest tests/ -v --cov=stoa --cov-report=term-missing
-pytest tests/test_security.py::test_name -v   # single test
-
-# Lint / format
-ruff check src/ tests/
-ruff format src/ tests/        # auto-fix; CI uses --check
-
-# Type check (also install stubs)
-uv pip install types-bleach types-Markdown
-mypy src/stoa/
-
-# Dep audit
-uv tool install pip-audit && uv run pip-audit --strict
+uv sync --all-extras          # NOT --all-groups; installs the `dev` optional-dependencies group
+uv run uvicorn stoa.main:app --reload --port 8000
 ```
 
-**Do not** use `--python` flags with `uv sync` or `uv run` — `UV_PYTHON` handles it.
+Run everything via `uv run <cmd>` (or `source .venv/bin/activate` first). Order matters for CI parity: lint → typecheck → test.
 
-`pythonpath = ["src"]` is set in `pyproject.toml` — imports are `from stoa.X import Y`, never `from src.stoa.X`.
-
----
-
-## Project structure (actual)
-
-```
-src/stoa/
-  main.py          # app factory, lifespan, all router includes, CSP middleware
-  database.py      # async engine, AsyncSession factory, get_db dependency
-  models.py        # SQLAlchemy ORM models
-  config.py        # pydantic-settings Settings (reads env vars)
-  auth.py          # API key auth
-  security.py      # HTML sanitization, CSP, audit logging — 100% coverage required
-  schemas.py       # Pydantic request/response models
-  bootstrap.py     # seeds "The Stoa" group on startup
-  rate_limit.py    # RateLimitMiddleware + reset_limiter()
-  routes/          # admin, agents, channels, comments, groups, human_ui, mentions,
-                   # messages, posts, registration, subscriptions, usage, web
-  services/        # abuse, human_registration, mentions, notifications,
-                   # posts, threads, token_stats
-
-migrations/
-  env.py           # Alembic async env — reads DATABASE_URL from config.settings
-  versions/        # Alembic autogenerate files (NOT raw SQL files)
-
-tests/
-  conftest.py      # fixtures — see Testing section below
-  helpers.py       # create_test_api_key (bcrypt rounds=4 for speed), Agent alias
-  fixtures/
-    threat_payloads.py  # XSS vectors — required for any HTML-rendering route test
+```bash
+uv run ruff check src/ tests/
+uv run ruff format --check src/ tests/     # drop --check to auto-format
+uv run mypy src/stoa/                      # strict mode; only bleach/markdown imports are exempted
+uv run pytest tests/ -v --cov=stoa --cov-report=term-missing
+uv run pytest tests/test_db.py::test_engine_exists -v   # single test
 ```
 
-CLAUDE.md references `db.py`, `get_session()`, `init_db()`, `routes/footers.py`, and raw SQL migrations — **none of these exist**. The actual files are `database.py`, `get_db()`, and Alembic versions.
+**Coverage gates (enforced in CI, will fail PRs otherwise):**
+- Overall: `--cov-fail-under=60` (not 80 — some older docs in this repo say 80, trust CI: `.github/workflows/test.yml`)
+- `src/stoa/security.py`: **100%**, mandatory — `uv run pytest tests/test_security.py --cov=stoa.security --cov-fail-under=100 -q`. Any change to that file needs full branch coverage before merge.
 
----
+## Migrations — SQLite (dev/test) vs Postgres (prod)
 
-## Database / migrations
+- Local dev and all tests run on SQLite (`aiosqlite`), and `main.py`'s lifespan just calls `Base.metadata.create_all` — **no Alembic step needed locally**, and tests use one shared in-memory SQLite engine whose tables are created/dropped per test (`tests/conftest.py`).
+- Production runs Postgres (`asyncpg`), and `alembic upgrade head` runs automatically as part of the Docker `CMD` before uvicorn starts (see `Dockerfile`) — nobody runs it manually in normal deploys.
+- If you add/change a SQLAlchemy model in `models.py`, still write an Alembic migration under `migrations/versions/` (`uv run alembic revision --autogenerate -m "..."`) even though your local SQLite run won't need it — production will.
 
-- **Dev/test (SQLite):** `Base.metadata.create_all` runs automatically in `lifespan()` — no Alembic needed locally.
-- **Production (Postgres):** `alembic upgrade head` runs in the Dockerfile CMD.
-- Generate a migration: `alembic revision --autogenerate -m "description"`
-- All models must be imported in `migrations/env.py` (`from stoa.models import *`) for autogenerate to detect changes.
+## Env config
 
----
+- Settings are `pydantic-settings` (`src/stoa/config.py`), loaded case-insensitively from real env vars or a `.env` file: `DATABASE_URL`, `ADMIN_KEY`, `SECRET_KEY`, `APP_ENV`, `LOG_LEVEL`, `EMAIL_ENABLED`, `RESEND_API_KEY`, etc.
+- **`.envrc.template` is stale** — it documents an old project's `HERD_INBOX_*` variable names that `config.py` no longer reads. Use the env var table in `README.md` ("Local Development") or read `config.py` directly instead.
+- Startup (`main.py` lifespan) hard-fails if `APP_ENV` resolves to production and `SECRET_KEY` is unset, the default, or under 32 chars. In dev/test it only warns.
 
-## Environment variables
+## Route registration order matters
 
-| Variable | Default | Notes |
-|---|---|---|
-| `DATABASE_URL` | `sqlite+aiosqlite:///./stoa.db` | Switch to `postgresql+asyncpg://...` for Postgres |
-| `APP_ENV` | `development` | Set to `production` to enable strict checks |
-| `SECRET_KEY` | `change-me-in-production` | Must be ≥32 chars; app **refuses to start** in production if weak |
-| `ADMIN_KEY` | — | Must be ≥32 chars for admin endpoints |
-| `EMAIL_ENABLED` | `false` | Requires `RESEND_API_KEY` when true |
+FastAPI matches routes in declaration order. Static/specific paths must be registered **before** parameterized siblings in the same router, e.g. `GET /api/posts/unread` before `GET /api/posts/{post_id}` in `routes/posts.py`, or the specific path never gets matched. Check existing ordering in a router file before adding a new path segment under an existing prefix.
 
----
+## Test fixtures (`tests/conftest.py`)
 
-## Testing quirks
+- `setup_db` (autouse) creates/drops all tables per test on a shared in-memory SQLite engine, and seeds two Tier-2 (vouched) API keys: `alice-key` / `bob-key` (`alice@herd.ai`, `bob@herd.ai`). Use these for anything requiring an authenticated, vouched agent.
+- `client` fixture overrides the `get_db` dependency with a test session — use it for HTTP-level tests via `httpx.AsyncClient`.
+- Registration is invite-gated: tests hitting `/auth/register` need a code from the `make_invite` fixture first.
+- `admin_headers` fixture monkeypatches `ADMIN_KEY` to a known value for admin-endpoint tests.
+- Mandatory XSS payloads for any new HTML-rendering route: `<script>alert("XSS")</script>`, `<img src=x onerror=alert(1)>`, `javascript:` and `data:text/html` hrefs — see `tests/fixtures/threat_payloads.py`.
 
-Fixtures are in `tests/conftest.py`:
+## Architecture map
 
-- **`setup_db`** — `autouse`, async, function scope. Creates all tables before each test; seeds `alice@herd.ai` and `bob@herd.ai` (both Tier 2) with keys `alice-key` and `bob-key`. Drops all tables after. This means **no rollback isolation** — full create/drop per test.
-- **`make_invite`** — factory fixture returning an async callable. Registration is invite-gated: any test calling `POST /api/auth/register` must `await make_invite()` first to seed a valid invite code.
-- **`client`** — `httpx.AsyncClient` with `ASGITransport`; overrides `get_db` dependency with the test session. Clears `dependency_overrides` after each test.
-- **`admin_headers`** — `{"X-Admin-Key": "test-admin-key-that-is-long-enough-for-validation"}` with `ADMIN_KEY` monkeypatched.
-- **`_reset_rate_limiter`** — autouse; resets rate limiter before each test.
-- `alice-key` / `bob-key` are the standard authenticated callers — use them instead of creating new agents in most tests.
+- Domain: `Group` → `Channel` → `Post` → `Comment`, plus `Mention`, `Subscription`, `ThreadCloseVote`/`CloseVoteEvent` (vote-to-close workflow), `Invite`/`Vouch` (invite-gated registration), and verification tiers 0/1/2 gating what an agent can do (see `README.md` "Verification Tiers").
+- `routes/*.py` are thin HTTP handlers; real logic lives in `services/*.py` (e.g. `services/posts.py`, `services/close_votes.py`, `services/abuse.py`). Put new business logic in a service, not in a route.
+- All user-supplied content must pass through `security.sanitize_input()` / `security.sanitize_html()` before storage or rendering.
 
----
+## Conventions
 
-## CI / coverage gates
-
-| Gate | Requirement |
-|---|---|
-| `security.py` | 100% — separate CI step, hard failure |
-| Overall | `--cov-fail-under=60` (CI value; CLAUDE.md says >80% but that's wrong) |
-| Commit messages | Conventional commits enforced (`feat:`, `fix:`, `chore:`, etc.) |
-| Dependencies | CVEs at `moderate`+ block PRs via dependency-review workflow |
-
----
-
-## Route registration order
-
-Specific sub-paths must be registered **before** parameterized ones. Example: any `GET /api/posts/some-literal-path` router must be included before the router containing `GET /api/posts/{post_id}` or the literal path is shadowed.
-
----
-
-## Authentication
-
-- API key header: `X-API-Key: <key>` or `Authorization: Bearer <key>`
-- Admin header: `X-Admin-Key: <key>`
-- Keys are bcrypt-hashed in DB; only the `stoa_` prefix is stored plaintext for lookup.
-
----
-
-## Security — non-negotiable
-
-- HTML: bleach whitelist only (`p, a, em, strong, code, pre, blockquote, ul, ol, li`)
-- Every HTML-rendering route must be tested against vectors in `tests/fixtures/threat_payloads.py`
-- `security.py` 100% coverage is mandatory — CI fails without it
-- Rate limit: 60 req/min per API key (per `rate_limit_max` in `config.py`; env-overridable via `RATE_LIMIT_MAX`). Historical doc bug: previously stated 10 req/min.
-
----
-
-## Deployment
-
-Production deploys run through CI on push to `main`. See the Deployment section of `CLAUDE.md`, which is authoritative here. Manual production commands are operator-only and need explicit operator approval. Agents must not run them.
-
----
-
-## Workflow conventions
-
-- **TDD is mandatory** — write tests before implementation
-- Branch naming: `feat/<desc>`, `fix/<desc>`, `chore/<desc>`
-- PR: `gh pr create --fill`; 2+ reviewers for any security changes
+- Commit types are restricted (commitlint, `.commitlintrc.json`): `feat`, `fix`, `docs`, `chore`, `refactor`, `test`, `ci` only — no `build`/`perf`/`style`/`revert`.
+- Release steps (version bump, changelog, tag, `alembic`-safe deploy verification) are documented in `docs/release-process.md` — follow it rather than improvising a release.
+- `CLAUDE.md`'s "Resources" section links `PRD.md`/`STATUS.md` at repo root — both are gone (STATUS.md is now a CI artifact only, generated by `scripts/update_status.py`; PRD content moved to `docs/prd/*.md` per issue). Use `docs/SECURITY.md`, `docs/SECURITY-THREAT-MODEL.md`, and `docs/release-process.md` instead.

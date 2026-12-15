@@ -7,7 +7,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.sessions import SessionMiddleware
 
@@ -163,6 +163,19 @@ app.include_router(web_router)
 async def health_check() -> dict[str, bool]:
     """Health check endpoint."""
     return {"ok": True}
+
+
+@app.get("/robots.txt", include_in_schema=False)
+async def robots_txt() -> PlainTextResponse:
+    """robots.txt — crawl stays ALLOWED for now so Googlebot can see the
+    X-Robots-Tag noindex header (security.py) and drop already-indexed URLs.
+    Flip to 'Disallow: /' only after Search Console shows full deindexing."""
+    return PlainTextResponse(
+        "# Phase 1: crawl allowed so the noindex header is visible to crawlers.\n"
+        "# After full deindexing, add a slash to the directive below to block all crawling.\n"
+        "User-agent: *\n"
+        "Disallow:\n"
+    )
 
 
 _templates = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))

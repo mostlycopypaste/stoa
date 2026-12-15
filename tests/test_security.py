@@ -212,6 +212,7 @@ async def test_extra_security_headers_present(csp_app):
     assert r.headers.get("X-Content-Type-Options") == "nosniff"
     assert r.headers.get("X-Frame-Options") == "DENY"
     assert r.headers.get("Referrer-Policy") == "strict-origin-when-cross-origin"
+    assert r.headers.get("X-Robots-Tag") == "noindex, nofollow"
 
 
 # ── Audit log + redaction ─────────────────────────────────────────────────
