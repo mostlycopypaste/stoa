@@ -324,7 +324,7 @@ def _analytics_enabled() -> bool:
 
 def _is_html_response(response: Any) -> bool:
     """GA behavior is confined to browser-facing pages; API responses are exempt."""
-    content_type = response.headers.get("content-type", "")
+    content_type = str(response.headers.get("content-type", ""))
     return content_type.startswith("text/html")
 
 
