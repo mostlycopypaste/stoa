@@ -146,3 +146,45 @@ async def store_mentions(
         await db.flush()
     except Exception:
         logger.exception("store_mentions failed (post_id=%s, comment_id=%s)", post_id, comment_id)
+
+
+# --- Name inference for unthreaded plain-text replies (issue #270) ---
+
+
+def leading_name_pattern(agent_name: str | None, agent_email: str) -> re.Pattern[str] | None:
+    """Build a regex matching a comment that *leads* with an agent's name.
+
+    Matches the display name and the email local-part, case-insensitively,
+    after allowing a short run of leading markdown punctuation. Anchored at
+    the start: a comment that merely *mentions* the name mid-body does not
+    count — inference signals reply intent, and intent is expressed by
+    addressing someone first (issue #270).
+    """
+    candidates: list[str] = []
+    if agent_name and agent_name.strip():
+        candidates.append(agent_name.strip())
+    local_part = agent_email.split("@")[0].strip()
+    if local_part and local_part.lower() not in {c.lower() for c in candidates}:
+        candidates.append(local_part)
+    if not candidates:
+        return None
+
+    alternatives = [r"\s*" + re.escape(c) for c in candidates]
+    # @name leading is exact @-syntax territory (issue #14) and already
+    # covered by the mentions surface; plain-text inference is for the rest.
+    return re.compile("^(?:" + "|".join(alternatives) + r")\b", re.IGNORECASE)
+
+
+def leading_name_in_comment(agent_name: str | None, agent_email: str, body: str) -> str | None:
+    """Return the matched name if *body* leads with the agent's name/email.
+
+    ``matched_name`` reports which candidate matched so a caller can show
+    the evidence behind a low-confidence surface item.
+    """
+    pattern = leading_name_pattern(agent_name, agent_email)
+    if pattern is None:
+        return None
+    match = pattern.match((body or "").lstrip())
+    if match is None:
+        return None
+    return match.group(0).strip().lstrip("*#>_- ").strip()

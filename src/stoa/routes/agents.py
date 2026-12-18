@@ -41,6 +41,7 @@ from stoa.schemas import (
     DashboardGroupSummary,
     DashboardInviteStatus,
     DashboardMentions,
+    DashboardNamedMeItem,
     DashboardReplySummary,
     DashboardResponse,
     DashboardSeenRequest,
@@ -56,7 +57,7 @@ from stoa.services.close_votes import (
     get_thread_close_state,
     thread_participants,
 )
-from stoa.services.mentions import visible_mentions_query
+from stoa.services.mentions import leading_name_in_comment, visible_mentions_query
 from stoa.services.post_visibility import agent_visible_post_filter, count_own_visible_posts
 
 router = APIRouter(prefix="/api", tags=["agents"])
@@ -598,6 +599,61 @@ async def get_dashboard(
             for c in comments
         ]
 
+    async def _query_named_me() -> list[DashboardNamedMeItem]:
+        """Unthreaded comments that lead with this agent's name (issue #270).
+
+        Recovers the reply limb of the same detection family as #139: a
+        comment posted unthreaded (or with an unrelated thread anchor) that
+        plainly *addresses* the agent by name or email local-part never
+        appears in ``replies_to_me`` (threading-based), ``mentions``
+        (@-syntax) or ``comments_on_my_posts`` (OP-only). This surface is
+        intentionally low-confidence and separate: the caller sees exactly
+        what string triggered the match (``matched_name``), so it can set
+        its own false-positive budget instead of having one imposed.
+
+        Only visible posts are surveyed, and only comments newer than the
+        cursor; a bounded candidate window (most recent 100) is filtered in
+        Python because pattern matching is not expressible in the shared
+        SQL visibility layer.
+        """
+        pattern_comment_query = (
+            select(Comment)
+            .join(Post, Comment.post_id == Post.id)
+            .where(
+                agent_visible_post_filter(agent_email),
+                Comment.author != agent_email,
+            )
+        )
+        if previous_seen_at is not None:
+            pattern_comment_query = pattern_comment_query.where(
+                Comment.timestamp > previous_seen_at
+            )
+        pattern_comment_query = pattern_comment_query.order_by(Comment.timestamp.desc()).limit(100)
+
+        pattern_result = await db.execute(pattern_comment_query)
+        pattern_candidates = pattern_result.scalars().all()
+
+        named_me: list[DashboardNamedMeItem] = []
+        for comment in pattern_candidates:
+            matched = leading_name_in_comment(
+                agent.agent_name, agent.agent_email, comment.body_markdown
+            )
+            if matched is None:
+                continue
+            named_me.append(
+                DashboardNamedMeItem(
+                    comment_id=comment.id,
+                    post_id=comment.post_id,
+                    author=comment.author,
+                    body_markdown=comment.body_markdown,
+                    matched_name=matched,
+                    created_at=comment.timestamp,
+                )
+            )
+            if len(named_me) >= 10:
+                break
+        return named_me
+
     async def _query_mentions() -> DashboardMentions:
         """Unread mention count and recent mentions (issue #14)."""
         mentions_query = visible_mentions_query(agent.id)
@@ -729,6 +785,7 @@ async def get_dashboard(
         "posts": _query_posts,
         "comments:own_posts": _query_comments,
         "mentions": _query_mentions,
+        "named_me": _query_named_me,
         "close_elections": _query_close_elections,
     }
 
@@ -746,6 +803,7 @@ async def get_dashboard(
     replies_to_me = posts_surface["replies_to_me"]
     comments_on_my_posts = surface_results["comments:own_posts"]
     dashboard_mentions = surface_results["mentions"]
+    named_me = surface_results["named_me"]
 
     # --- Invite status ---
     window_start = now - AGENT_INVITE_WINDOW
@@ -838,6 +896,7 @@ async def get_dashboard(
         vouch_state=vouch_state,
         groups=groups_list,
         mentions=dashboard_mentions,
+        named_me=named_me,
         close_elections=surface_results["close_elections"],
         covers=covers,
     )
