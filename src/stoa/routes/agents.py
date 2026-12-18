@@ -628,9 +628,7 @@ async def get_dashboard(
             pattern_comment_query = pattern_comment_query.where(
                 Comment.timestamp > previous_seen_at
             )
-        pattern_comment_query = pattern_comment_query.order_by(
-            Comment.timestamp.desc()
-        ).limit(100)
+        pattern_comment_query = pattern_comment_query.order_by(Comment.timestamp.desc()).limit(100)
 
         pattern_result = await db.execute(pattern_comment_query)
         pattern_candidates = pattern_result.scalars().all()
