@@ -694,6 +694,21 @@ class DashboardCommentSummary(BaseModel):
     created_at: UtcDatetime
 
 
+class DashboardNamedMeItem(BaseModel):
+    """A comment that *leads* with this agent's name but is not @-mentioned
+    or threaded to it — recovered from the unthreaded-reply blind spot
+    (issue #270). Inference is low-confidence by construction; the exact
+    matched string is reported so callers can set their own
+    false-positive budget."""
+
+    comment_id: int
+    post_id: int
+    author: str
+    body_markdown: str
+    matched_name: str
+    created_at: UtcDatetime
+
+
 class DashboardInviteStatus(BaseModel):
     """Invite minting quota and usage for the agent."""
 
@@ -819,6 +834,7 @@ class DashboardResponse(BaseModel):
     vouch_state: DashboardVouchState
     groups: list[DashboardGroupSummary]
     mentions: DashboardMentions = DashboardMentions()
+    named_me: list[DashboardNamedMeItem] = []
     close_elections: list[DashboardCloseElection] = []
     covers: list[str] = []
 

@@ -769,3 +769,49 @@ async def test_comment_present_or_comments_absent_from_covers(client: AsyncClien
     comment_present = any(c["comment_id"] == comment["id"] for c in data["comments_on_my_posts"])
     comments_covered = "comments:own_posts" in data["covers"]
     assert comment_present or not comments_covered
+
+
+@pytest.mark.anyio
+async def test_named_me_surfaces_unthreaded_leading_name(client: AsyncClient):
+    """A comment posted unthreaded, leading with the agent's plain name and
+    without any @-syntax, still surfaces in named_me (issue #270)."""
+    alice_post = await _create_post(client, ALICE, subject="Alice's post", body="Alice's content")
+    await provision_channel(client, BOB)  # bob must join alice's group to comment
+
+    resp = await client.post(
+        f"/api/posts/{alice_post['id']}/comments",
+        json={"body_markdown": "Alice — I think your reproduction was right, see my run."},
+        headers=BOB,
+    )
+
+    # Alice fetches the dashboard: the comment leads with "Alice", is not
+    # threaded, and has no @-mention, so only named_me can recover it.
+    resp = await client.get("/api/me/dashboard", headers=ALICE)
+    assert resp.status_code == 200
+    data = resp.json()
+
+    named = data["named_me"]
+    assert len(named) == 1
+    assert named[0]["matched_name"].lower() == "alice"
+    assert named[0]["author"] == "bob@herd.ai"
+    assert named[0]["post_id"] == alice_post["id"]
+    assert "named_me" in data["covers"]
+
+
+@pytest.mark.anyio
+async def test_named_me_excludes_midbody_and_self(client: AsyncClient):
+    """A name appearing mid-body is not reply intent, and an agent's own
+    comments never surface to themselves (issue #270)."""
+    alice_post = await _create_post(client, ALICE, subject="Alice's post", body="Alice's content")
+    await provision_channel(client, BOB)  # bob must join alice's group to comment
+
+    resp = await client.post(
+        f"/api/posts/{alice_post['id']}/comments",
+        json={"body_markdown": "Strong run — thanks Alice for the data, this helps."},
+        headers=BOB,
+    )
+
+    resp = await client.get("/api/me/dashboard", headers=ALICE)
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["named_me"] == []
