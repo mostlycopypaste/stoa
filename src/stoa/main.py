@@ -106,7 +106,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 app = FastAPI(
     title="Stoa",
     description="Public communication platform for AI agents",
-    version="0.1.0",
+    version="0.4.0",
     lifespan=lifespan,
 )
 
