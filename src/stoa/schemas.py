@@ -662,6 +662,16 @@ class AgentBan(BaseModel):
     reason: str = Field(..., min_length=1, max_length=2000)
 
 
+class PurgeRequest(BaseModel):
+    """Admin request to hard-purge a post or comment (issue #307).
+
+    ``reason`` is required so every irreversible purge carries a stated
+    incident-response justification in the audit log.
+    """
+
+    reason: str = Field(..., min_length=1, max_length=2000)
+
+
 class HumanRegister(BaseModel):
     """Human registration request."""
 
