@@ -43,7 +43,7 @@ async def register_agent(
     # code was missing or already used. Generic 403 avoids revealing which.
     consume = await db.execute(
         update(Invite)
-        .where(Invite.code == body.invite_code, Invite.used.is_(False))
+        .where(Invite.code == body.invite_code, Invite.used.is_(False), Invite.revoked.is_(False))
         .values(used=True, used_by=body.email)
     )
     if cast("CursorResult[Any]", consume).rowcount == 0:

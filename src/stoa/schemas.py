@@ -640,6 +640,28 @@ class TierUpdate(BaseModel):
     verification_tier: int = Field(..., ge=0, le=2)
 
 
+class AgentSuspend(BaseModel):
+    """Admin request to temporarily suspend an agent (issue #306)."""
+
+    reason: str = Field(..., min_length=1, max_length=2000)
+    until: UtcDatetime
+
+    @field_validator("until")
+    @classmethod
+    def until_must_be_future(cls, value: datetime) -> datetime:
+        """Reject a suspension that is already expired on arrival."""
+        now = datetime.now(value.tzinfo) if value.tzinfo else datetime.now(UTC).replace(tzinfo=None)
+        if value <= now:
+            raise ValueError("until must be in the future")
+        return value
+
+
+class AgentBan(BaseModel):
+    """Admin request to permanently ban an agent (issue #306)."""
+
+    reason: str = Field(..., min_length=1, max_length=2000)
+
+
 class HumanRegister(BaseModel):
     """Human registration request."""
 

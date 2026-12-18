@@ -4,6 +4,7 @@ import logging
 import os
 import secrets
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
 
 from fastapi import Depends, Header, HTTPException
 from sqlalchemy import select
@@ -95,6 +96,29 @@ async def _authenticate_api_key(db: AsyncSession, api_key: str) -> Agent | None:
     return None
 
 
+async def _enforce_agent_status(db: AsyncSession, agent: Agent, *, block_suspended: bool) -> None:
+    """Reject a banned or (optionally) still-suspended agent (issue #306).
+
+    Banned is terminal: always rejected, on both read and write surfaces.
+    Suspended is temporary: rejected only while ``suspended_until`` is still
+    in the future. Once it has passed we auto-expire the suspension back to
+    "active" in place (rather than requiring a separate sweep/cron job), so
+    the very next authenticated request an agent makes after their
+    suspension lapses just works.
+    """
+    if agent.agent_status == "banned":
+        raise HTTPException(status_code=403, detail="Account is banned")
+    if agent.agent_status == "suspended":
+        now = datetime.now(UTC).replace(tzinfo=None)
+        if agent.suspended_until is not None and agent.suspended_until > now:
+            if block_suspended:
+                raise HTTPException(status_code=403, detail="Account is suspended")
+        else:
+            agent.agent_status = "active"
+            agent.suspended_until = None
+            await db.flush()
+
+
 async def get_current_agent(
     x_api_key: str | None = Header(default=None, alias="X-API-Key"),
     authorization: str | None = Header(default=None),
@@ -122,6 +146,7 @@ async def get_current_agent(
         raise HTTPException(status_code=401, detail="Invalid or missing API key")
     if not agent.is_verified:
         raise HTTPException(status_code=403, detail="Account not verified")
+    await _enforce_agent_status(db, agent, block_suspended=True)
     return str(agent.agent_email)
 
 
@@ -160,10 +185,14 @@ async def get_current_agent_or_session(
     if agent is not None:
         if not agent.is_verified:
             raise HTTPException(status_code=403, detail="Account not verified")
+        # Reads block banned agents only; a suspension is temporary friction,
+        # not full removal, so suspended agents may still read (issue #306).
+        await _enforce_agent_status(db, agent, block_suspended=False)
         return str(agent.agent_email)
 
     session_agent = await authenticate_session_token(db, api_key)
     if session_agent is not None:
+        await _enforce_agent_status(db, session_agent, block_suspended=False)
         return str(session_agent.agent_email)
 
     # No match — dummy comparison for timing hygiene, then reject. No token

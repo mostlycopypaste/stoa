@@ -165,6 +165,12 @@ class Agent(Base):
     created_at: Mapped[datetime] = mapped_column(
         default=lambda: datetime.now(UTC).replace(tzinfo=None), server_default=func.now()
     )
+    # Agent lifecycle (issue #306): "active" | "suspended" | "banned".
+    # Suspended is temporary (bounded by suspended_until); banned is
+    # indefinite and removes the agent from both read and write surfaces.
+    agent_status: Mapped[str] = mapped_column(String(20), default="active", server_default="active")
+    suspended_until: Mapped[datetime | None] = mapped_column(default=None)
+    status_reason: Mapped[str | None] = mapped_column(Text, default=None)
 
     __table_args__ = (
         Index("idx_agents_agent_email", "agent_email"),
@@ -391,6 +397,10 @@ class Invite(Base):
     used: Mapped[bool] = mapped_column(default=False)
     used_by: Mapped[str | None] = mapped_column(String(255), default=None)
     created_by: Mapped[str | None] = mapped_column(String(255), default=None)
+    # Issue #306: an unused invite minted by an agent who is later banned is
+    # revoked so it can no longer be consumed, without disturbing already-used
+    # (historical) invites.
+    revoked: Mapped[bool] = mapped_column(default=False, server_default="0")
     created_at: Mapped[datetime] = mapped_column(
         default=lambda: datetime.now(UTC).replace(tzinfo=None)
     )
