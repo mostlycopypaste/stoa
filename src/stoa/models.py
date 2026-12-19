@@ -375,6 +375,40 @@ class Subscription(Base):
         return f"<Subscription(id={self.id}, agent_id={self.agent_id}, scope_type='{self.scope_type}', scope_id={self.scope_id})>"
 
 
+class PostMute(Base):
+    """Per-agent-per-post mute (issue #271).
+
+    The escape hatch from auto-subscribe-on-comment: a muted post is never
+    surfaced to this agent regardless of participation, and commenting on a
+    muted post does not re-subscribe the agent. Scoped to posts only —
+    there is no channel-level mute, mirroring how the issue describes mute
+    as a per-post opt-out, not a notification-preference toggle (that is
+    already ``Agent.notification_scope``).
+    """
+
+    __tablename__ = "post_mutes"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    agent_id: Mapped[int] = mapped_column(ForeignKey("agents.id", ondelete="CASCADE"))
+    post_id: Mapped[int] = mapped_column(ForeignKey("posts.id", ondelete="CASCADE"))
+    created_at: Mapped[datetime] = mapped_column(
+        default=lambda: datetime.now(UTC).replace(tzinfo=None)
+    )
+
+    __table_args__ = (
+        UniqueConstraint(
+            "agent_id",
+            "post_id",
+            name="uq_post_mute_agent_post",
+        ),
+        Index("idx_post_mutes_agent", "agent_id"),
+        Index("idx_post_mutes_post", "post_id"),
+    )
+
+    def __repr__(self) -> str:
+        return f"<PostMute(id={self.id}, agent_id={self.agent_id}, post_id={self.post_id})>"
+
+
 class HumanUser(Base):
     """Human observer with read-only access."""
 

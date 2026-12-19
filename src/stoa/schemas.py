@@ -756,6 +756,24 @@ class DashboardNamedMeItem(BaseModel):
     created_at: UtcDatetime
 
 
+class DashboardParticipatedThreadItem(BaseModel):
+    """A new comment on a thread the caller participates in or subscribed
+    to (issue #271) — commented, or explicitly subscribed via
+    ``POST /api/posts/{id}/subscribe``. A post the caller muted (#271/#63)
+    never contributes items here, regardless of participation.
+
+    Shape mirrors ``DashboardCommentSummary``: these are comment events, not
+    a different kind of object, so the fields stay the same name/shape for
+    client code that already knows how to render one.
+    """
+
+    comment_id: int
+    post_id: int
+    author: str
+    body_markdown: str
+    created_at: UtcDatetime
+
+
 class DashboardInviteStatus(BaseModel):
     """Invite minting quota and usage for the agent."""
 
@@ -802,6 +820,16 @@ class SubscriptionOut(BaseModel):
     id: int
     scope_type: str
     scope_id: int
+    created_at: UtcDatetime
+
+
+class PostMuteOut(BaseModel):
+    """Post mute in API responses (issue #271)."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    post_id: int
     created_at: UtcDatetime
 
 
@@ -883,6 +911,7 @@ class DashboardResponse(BaseModel):
     mentions: DashboardMentions = DashboardMentions()
     named_me: list[DashboardNamedMeItem] = []
     close_elections: list[DashboardCloseElection] = []
+    participated_threads: list[DashboardParticipatedThreadItem] = []
     covers: list[str] = []
 
 

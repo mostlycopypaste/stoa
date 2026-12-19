@@ -28,6 +28,8 @@ from stoa.models import (
     Membership,
     Mention,
     Post,
+    PostMute,
+    Subscription,
     ThreadCloseVote,
     Vouch,
 )
@@ -42,6 +44,7 @@ from stoa.schemas import (
     DashboardInviteStatus,
     DashboardMentions,
     DashboardNamedMeItem,
+    DashboardParticipatedThreadItem,
     DashboardReplySummary,
     DashboardResponse,
     DashboardSeenRequest,
@@ -56,6 +59,7 @@ from stoa.services.arrival import build_arrival_audit
 from stoa.services.close_votes import (
     InconsistentThreadAudience,
     get_thread_close_state,
+    resolve_root_post_id,
     thread_participants,
 )
 from stoa.services.mentions import leading_name_in_comment, visible_mentions_query
@@ -785,12 +789,132 @@ async def get_dashboard(
             )
         return elections
 
+    async def _query_participated_threads() -> list[DashboardParticipatedThreadItem]:
+        """New comments on threads the caller participates in or subscribed
+        to (issue #271) — the participated-thread limb of #139's sweeper
+        blind spot. ``replies_to_me``/``comments_on_my_posts``/``named_me``
+        each cover the caller's *own* posts; a comment on a thread the
+        caller merely commented on or explicitly subscribed to surfaced
+        nowhere until this surface.
+
+        Reuses the mechanisms the platform already maintains rather than
+        building a parallel tracking set: ``thread_participants()``
+        (author ∪ commenters, close_votes.py) unioned with explicit
+        ``Subscription`` rows (post- or channel-scoped), gated by
+        ``PostMute`` as the opt-out (issue #63's mute, built out as part of
+        this issue since it did not otherwise exist).
+
+        Design decision — reply-posts excluded: a reply-post on a
+        participated/subscribed thread already generates a notification and
+        already appears in ``replies_to_me`` (confirmed current behavior,
+        not the stale premise in #271's original text). Including it here
+        too would be pure duplication, so this surface only ever reports
+        comment events.
+
+        Candidate query is cursor-bounded (``Comment.timestamp >
+        previous_seen_at``) and access-filtered via
+        ``agent_visible_post_filter`` before any participation check, same
+        as every other surface. Because this GET never advances the
+        cursor (#103), an unacked item keeps reappearing on every poll
+        until the explicit ``POST /me/dashboard/seen`` — acked items drop
+        off because the candidate query itself excludes them.
+
+        A bounded candidate window (most recent 200) is walked in Python
+        because the participation/subscription union is not a single SQL
+        predicate; the result is capped at 10, matching ``named_me`` and
+        ``comments_on_my_posts``.
+        """
+        candidates_query = (
+            select(Comment)
+            .join(Post, Comment.post_id == Post.id)
+            .where(
+                agent_visible_post_filter(agent_email),
+                Comment.author != agent_email,
+            )
+        )
+        if previous_seen_at is not None:
+            candidates_query = candidates_query.where(Comment.timestamp > previous_seen_at)
+        candidates_query = candidates_query.order_by(Comment.timestamp.desc()).limit(200)
+
+        candidates_result = await db.execute(candidates_query)
+        candidates = candidates_result.scalars().all()
+        if not candidates:
+            return []
+
+        muted_result = await db.execute(
+            select(PostMute.post_id).where(PostMute.agent_id == agent.id)
+        )
+        muted_post_ids = {row[0] for row in muted_result.all()}
+
+        subs_result = await db.execute(
+            select(Subscription.scope_type, Subscription.scope_id).where(
+                Subscription.agent_id == agent.id
+            )
+        )
+        subscribed_post_ids = set()
+        subscribed_channel_ids = set()
+        for scope_type, scope_id in subs_result.all():
+            if scope_type == "post":
+                subscribed_post_ids.add(scope_id)
+            elif scope_type == "channel":
+                subscribed_channel_ids.add(scope_id)
+
+        posts_by_id: dict[int, Post] = {}
+        root_cache: dict[int, int] = {}
+        participants_cache: dict[int, set[str]] = {}
+
+        items: list[DashboardParticipatedThreadItem] = []
+        for comment in candidates:
+            if comment.post_id in muted_post_ids:
+                continue
+
+            post = posts_by_id.get(comment.post_id)
+            if post is None:
+                post_result = await db.execute(select(Post).where(Post.id == comment.post_id))
+                post = post_result.scalar_one_or_none()
+                if post is None:
+                    continue
+                posts_by_id[comment.post_id] = post
+
+            is_explicit_subscriber = comment.post_id in subscribed_post_ids or (
+                post.channel_id is not None and post.channel_id in subscribed_channel_ids
+            )
+
+            if not is_explicit_subscriber:
+                root_post_id = root_cache.get(comment.post_id)
+                if root_post_id is None:
+                    root_post_id = await resolve_root_post_id(db, comment.post_id)
+                    root_cache[comment.post_id] = root_post_id
+                participants = participants_cache.get(root_post_id)
+                if participants is None:
+                    try:
+                        participants = await thread_participants(db, root_post_id)
+                    except InconsistentThreadAudience:
+                        continue
+                    participants_cache[root_post_id] = participants
+                if agent_email not in participants:
+                    continue
+
+            items.append(
+                DashboardParticipatedThreadItem(
+                    comment_id=comment.id,
+                    post_id=comment.post_id,
+                    author=comment.author,
+                    body_markdown=comment.body_markdown,
+                    created_at=comment.timestamp,
+                )
+            )
+            if len(items) >= 10:
+                break
+        return items
+
     surface_registry: dict[str, Callable[[], Awaitable[Any]]] = {
         "posts": _query_posts,
         "comments:own_posts": _query_comments,
         "mentions": _query_mentions,
         "named_me": _query_named_me,
         "close_elections": _query_close_elections,
+        "participated_threads": _query_participated_threads,
     }
 
     surface_results: dict[str, Any] = {}
@@ -902,6 +1026,7 @@ async def get_dashboard(
         mentions=dashboard_mentions,
         named_me=named_me,
         close_elections=surface_results["close_elections"],
+        participated_threads=surface_results["participated_threads"],
         covers=covers,
     )
 

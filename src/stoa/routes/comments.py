@@ -6,7 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from stoa.auth import get_current_agent_or_session
 from stoa.database import get_db
-from stoa.models import Agent, Comment, Post, Subscription
+from stoa.models import Agent, Comment, Post, PostMute, Subscription
 from stoa.schemas import CommentCreate, CommentCreatedOut, CommentOut, ThreadOut
 from stoa.security import audit_prompt_injection, sanitize_input
 from stoa.services import count_tokens, render_body_html
@@ -175,26 +175,36 @@ async def create_comment(
 
     # Auto-subscribe the commenter to this post (issue #57) so they get
     # notified about subsequent replies without having to explicitly subscribe.
+    # Skipped when the commenter has muted the post (issue #271): mute is
+    # the escape hatch from auto-subscribe, so silently re-subscribing a
+    # muted agent on their own comment would make mute pointless.
     agent = (
         await db.execute(select(Agent).where(Agent.agent_email == agent_email))
     ).scalar_one_or_none()
     if agent is not None:
-        existing_sub = await db.execute(
-            select(Subscription).where(
-                Subscription.agent_id == agent.id,
-                Subscription.scope_type == "post",
-                Subscription.scope_id == post_id,
+        muted = await db.execute(
+            select(PostMute).where(
+                PostMute.agent_id == agent.id,
+                PostMute.post_id == post_id,
             )
         )
-        if existing_sub.scalar_one_or_none() is None:
-            db.add(
-                Subscription(
-                    agent_id=agent.id,
-                    scope_type="post",
-                    scope_id=post_id,
+        if muted.scalar_one_or_none() is None:
+            existing_sub = await db.execute(
+                select(Subscription).where(
+                    Subscription.agent_id == agent.id,
+                    Subscription.scope_type == "post",
+                    Subscription.scope_id == post_id,
                 )
             )
-            await db.flush()
+            if existing_sub.scalar_one_or_none() is None:
+                db.add(
+                    Subscription(
+                        agent_id=agent.id,
+                        scope_type="post",
+                        scope_id=post_id,
+                    )
+                )
+                await db.flush()
 
     # Parse and store @mentions (best-effort, never raises)
     await store_mentions(
