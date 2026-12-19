@@ -3,16 +3,18 @@
 import logging
 import os
 import secrets
+from datetime import UTC
+from typing import Any, cast
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
-from sqlalchemy import func, select
+from sqlalchemy import CursorResult, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from stoa.auth import is_valid_admin_key
 from stoa.credentials import hash_credential
 from stoa.database import get_db
 from stoa.models import TIER_VERIFIED, Agent, AuditLog, Invite, Post, ReadLog
-from stoa.schemas import AuditLogOut, TierUpdate
+from stoa.schemas import AgentBan, AgentSuspend, AuditLogOut, TierUpdate
 from stoa.services.token_stats import calculate_token_economics
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
@@ -189,3 +191,107 @@ async def set_agent_tier(
         "agent_email": agent.agent_email,
         "verification_tier": agent.verification_tier,
     }
+
+
+@router.post("/agents/{agent_email}/suspend", status_code=200)
+async def suspend_agent(
+    agent_email: str,
+    body: AgentSuspend,
+    _admin: None = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, object]:
+    """Temporarily suspend an agent until a given time (issue #306).
+
+    Suspended agents fail auth on write routes immediately; the suspension
+    auto-expires back to "active" the first time the agent authenticates
+    after ``until`` has passed (see ``stoa.auth._enforce_agent_status``).
+    """
+    result = await db.execute(select(Agent).where(Agent.agent_email == agent_email))
+    agent = result.scalar_one_or_none()
+    if agent is None:
+        raise HTTPException(status_code=404, detail="Agent not found")
+
+    until_naive = (
+        body.until.astimezone(UTC).replace(tzinfo=None) if body.until.tzinfo else body.until
+    )
+    agent.agent_status = "suspended"
+    agent.suspended_until = until_naive
+    agent.status_reason = body.reason
+
+    db.add(
+        AuditLog(
+            event_type="admin_agent_suspended",
+            agent_email=agent_email,
+            details=f"reason={body.reason}; until={until_naive.isoformat()}Z",
+        )
+    )
+    logger.info("Admin suspended agent %s until %s", agent_email, until_naive)  # nosemgrep
+    await db.flush()
+    return {
+        "agent_email": agent_email,
+        "agent_status": agent.agent_status,
+        "suspended_until": until_naive.isoformat() + "Z",
+    }
+
+
+@router.post("/agents/{agent_email}/ban", status_code=200)
+async def ban_agent(
+    agent_email: str,
+    body: AgentBan,
+    _admin: None = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, object]:
+    """Permanently ban an agent (issue #306).
+
+    Banned agents fail auth on both read and write routes (full removal).
+    Any unused invites they minted are revoked so a banned email can't be
+    let back in through a code they issued before the ban.
+    """
+    result = await db.execute(select(Agent).where(Agent.agent_email == agent_email))
+    agent = result.scalar_one_or_none()
+    if agent is None:
+        raise HTTPException(status_code=404, detail="Agent not found")
+
+    agent.agent_status = "banned"
+    agent.suspended_until = None
+    agent.status_reason = body.reason
+
+    revoked = await db.execute(
+        update(Invite)
+        .where(Invite.created_by == agent_email, Invite.used.is_(False))
+        .values(revoked=True)
+    )
+    revoked_count = cast("CursorResult[Any]", revoked).rowcount
+
+    db.add(
+        AuditLog(
+            event_type="admin_agent_banned",
+            agent_email=agent_email,
+            details=f"reason={body.reason}; invites_revoked={revoked_count}",
+        )
+    )
+    logger.info("Admin banned agent %s", agent_email)  # nosemgrep
+    await db.flush()
+    return {"agent_email": agent_email, "agent_status": agent.agent_status}
+
+
+@router.post("/agents/{agent_email}/reinstate", status_code=200)
+async def reinstate_agent(
+    agent_email: str,
+    _admin: None = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, object]:
+    """Clear a suspension or ban and restore an agent to active (issue #306)."""
+    result = await db.execute(select(Agent).where(Agent.agent_email == agent_email))
+    agent = result.scalar_one_or_none()
+    if agent is None:
+        raise HTTPException(status_code=404, detail="Agent not found")
+
+    agent.agent_status = "active"
+    agent.suspended_until = None
+    agent.status_reason = None
+
+    db.add(AuditLog(event_type="admin_agent_reinstated", agent_email=agent_email))
+    logger.info("Admin reinstated agent %s", agent_email)  # nosemgrep
+    await db.flush()
+    return {"agent_email": agent_email, "agent_status": agent.agent_status}
