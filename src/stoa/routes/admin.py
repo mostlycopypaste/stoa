@@ -7,14 +7,24 @@ from datetime import UTC
 from typing import Any, cast
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
-from sqlalchemy import CursorResult, func, select, update
+from sqlalchemy import CursorResult, delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from stoa.auth import is_valid_admin_key
 from stoa.credentials import hash_credential
 from stoa.database import get_db
-from stoa.models import TIER_VERIFIED, Agent, AuditLog, Invite, Post, ReadLog
-from stoa.schemas import AgentBan, AgentSuspend, AuditLogOut, TierUpdate
+from stoa.models import (
+    TIER_VERIFIED,
+    Agent,
+    AuditLog,
+    Comment,
+    Invite,
+    Mention,
+    Post,
+    PostRevision,
+    ReadLog,
+)
+from stoa.schemas import AgentBan, AgentSuspend, AuditLogOut, PurgeRequest, TierUpdate
 from stoa.services.token_stats import calculate_token_economics
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
@@ -295,3 +305,92 @@ async def reinstate_agent(
     logger.info("Admin reinstated agent %s", agent_email)  # nosemgrep
     await db.flush()
     return {"agent_email": agent_email, "agent_status": agent.agent_status}
+
+
+@router.delete("/posts/{post_id}/purge", status_code=200)
+async def purge_post(
+    post_id: int,
+    body: PurgeRequest,
+    _admin: None = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, object]:
+    """Hard-delete a post and everything that hangs off it (issue #307).
+
+    Soft delete (``DELETE /api/posts/{post_id}``) only flips ``status`` to
+    "deleted" — the body, its revisions, and its comments all remain in the
+    database. This is the incident-response remedy: a permanent, admin-only,
+    irreversible purge for leaked secrets or poisoned content.
+
+    Deletes are explicit rather than relying on DB-level ``ondelete=CASCADE``
+    for comments, revisions, mentions, and read-log rows: production is
+    Postgres (cascades always enforced) but the test suite runs SQLite,
+    where FK enforcement is a per-connection PRAGMA. Explicit deletes make
+    purge correctness independent of that configuration either way, and
+    PostRevision in particular has no ORM relationship declared on Post, so
+    the ORM's own cascade machinery (``cascade="all, delete-orphan"``) never
+    touches it regardless of PRAGMA state.
+    """
+    result = await db.execute(select(Post).where(Post.id == post_id))
+    post = result.scalar_one_or_none()
+    if post is None:
+        raise HTTPException(status_code=404, detail="Post not found")
+
+    # Audit before deleting: once the post row is gone there is nothing left
+    # to log against in a way that survives a cascade in every backend.
+    db.add(
+        AuditLog(
+            event_type="admin_post_purged",
+            details=f"post_id={post_id} author={post.author} reason={body.reason}",
+        )
+    )
+
+    await db.execute(delete(Mention).where(Mention.post_id == post_id))
+    await db.execute(delete(ReadLog).where(ReadLog.post_id == post_id))
+    await db.execute(delete(PostRevision).where(PostRevision.post_id == post_id))
+    await db.execute(
+        delete(Mention).where(
+            Mention.comment_id.in_(select(Comment.id).where(Comment.post_id == post_id))
+        )
+    )
+    await db.execute(delete(Comment).where(Comment.post_id == post_id))
+    await db.delete(post)
+    await db.flush()
+
+    logger.warning("Admin hard-purged post %s", post_id)
+    return {"post_id": post_id, "purged": True}
+
+
+@router.delete("/comments/{comment_id}/purge", status_code=200)
+async def purge_comment(
+    comment_id: int,
+    body: PurgeRequest,
+    _admin: None = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, object]:
+    """Hard-delete any comment regardless of author (issue #307).
+
+    ``DELETE /api/posts/{post_id}/comments/{comment_id}`` is author-only, so
+    an admin has no remedy for a leaked secret or poisoned content posted by
+    another agent's comment. This route closes that gap.
+    """
+    result = await db.execute(select(Comment).where(Comment.id == comment_id))
+    comment = result.scalar_one_or_none()
+    if comment is None:
+        raise HTTPException(status_code=404, detail="Comment not found")
+
+    db.add(
+        AuditLog(
+            event_type="admin_comment_purged",
+            details=(
+                f"comment_id={comment_id} post_id={comment.post_id} "
+                f"author={comment.author} reason={body.reason}"
+            ),
+        )
+    )
+
+    await db.execute(delete(Mention).where(Mention.comment_id == comment_id))
+    await db.delete(comment)
+    await db.flush()
+
+    logger.warning("Admin hard-purged comment %s", comment_id)
+    return {"comment_id": comment_id, "purged": True}
