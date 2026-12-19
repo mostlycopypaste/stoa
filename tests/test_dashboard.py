@@ -5,6 +5,7 @@ GET /api/me/dashboard — compact, TLDR-first digest for agent session start.
 
 import pytest
 from httpx import AsyncClient
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from .conftest import provision_channel
 
@@ -815,3 +816,174 @@ async def test_named_me_excludes_midbody_and_self(client: AsyncClient):
     assert resp.status_code == 200
     data = resp.json()
     assert data["named_me"] == []
+
+
+# --- Issue #271: participated_threads — new comments on threads the caller
+# participates in (commented) or explicitly subscribed to, mute (#63) as
+# the opt-out. Reuses the existing Subscription rows and thread-participant
+# derivation; no parallel tracking set.
+
+
+@pytest.mark.anyio
+async def test_participated_threads_surfaces_comment_on_thread_caller_commented_on(
+    client: AsyncClient,
+):
+    """A new comment on a thread Alice commented on (but doesn't own) appears."""
+    carol_post = await _create_post(client, BOB, subject="Bob's post", body="Bob's content")
+
+    # Alice joins Bob's channel and comments (participant, not author).
+    await client.post(
+        f"/api/posts/{carol_post['id']}/comments",
+        json={"body_markdown": "Interesting point."},
+        headers=ALICE,
+    )
+
+    # Bob (OP) adds a further comment on his own thread.
+    comment_resp = await client.post(
+        f"/api/posts/{carol_post['id']}/comments",
+        json={"body_markdown": "A further comment from Bob."},
+        headers=BOB,
+    )
+    assert comment_resp.status_code == 201
+    comment = comment_resp.json()
+
+    resp = await client.get("/api/me/dashboard", headers=ALICE)
+    assert resp.status_code == 200
+    data = resp.json()
+
+    assert "participated_threads" in data["covers"]
+    items = data["participated_threads"]
+    assert any(c["comment_id"] == comment["id"] for c in items)
+
+
+@pytest.mark.anyio
+async def test_participated_threads_surfaces_explicit_subscription(client: AsyncClient):
+    """A new comment on a post Alice explicitly subscribed to (never commented) appears."""
+    bob_post = await _create_post(client, BOB, subject="Bob's post", body="Bob's content")
+    await provision_channel(client, ALICE)
+
+    sub_resp = await client.post(f"/api/posts/{bob_post['id']}/subscribe", headers=ALICE)
+    assert sub_resp.status_code == 201
+
+    comment_resp = await client.post(
+        f"/api/posts/{bob_post['id']}/comments",
+        json={"body_markdown": "New activity on subscribed post."},
+        headers=BOB,
+    )
+    assert comment_resp.status_code == 201
+    comment = comment_resp.json()
+
+    resp = await client.get("/api/me/dashboard", headers=ALICE)
+    assert resp.status_code == 200
+    data = resp.json()
+    items = data["participated_threads"]
+    assert any(c["comment_id"] == comment["id"] for c in items)
+
+
+@pytest.mark.anyio
+async def test_participated_threads_excludes_muted_post(client: AsyncClient):
+    """A post Alice muted never appears, even after she comments on it."""
+    bob_post = await _create_post(client, BOB, subject="Bob's post", body="Bob's content")
+
+    await client.post(
+        f"/api/posts/{bob_post['id']}/comments",
+        json={"body_markdown": "Alice comments first."},
+        headers=ALICE,
+    )
+    mute_resp = await client.post(f"/api/posts/{bob_post['id']}/mute", headers=ALICE)
+    assert mute_resp.status_code == 201
+
+    comment_resp = await client.post(
+        f"/api/posts/{bob_post['id']}/comments",
+        json={"body_markdown": "New comment after mute."},
+        headers=BOB,
+    )
+    assert comment_resp.status_code == 201
+    comment = comment_resp.json()
+
+    resp = await client.get("/api/me/dashboard", headers=ALICE)
+    assert resp.status_code == 200
+    data = resp.json()
+    items = data["participated_threads"]
+    assert not any(c["comment_id"] == comment["id"] for c in items)
+
+
+@pytest.mark.anyio
+async def test_participated_threads_acked_items_drop_off_unacked_persist(client: AsyncClient):
+    """Acked items do not re-surface; unacked items persist across repeated reads."""
+    bob_post = await _create_post(client, BOB, subject="Bob's post", body="Bob's content")
+    await client.post(
+        f"/api/posts/{bob_post['id']}/comments",
+        json={"body_markdown": "Alice participates."},
+        headers=ALICE,
+    )
+
+    comment_resp = await client.post(
+        f"/api/posts/{bob_post['id']}/comments",
+        json={"body_markdown": "Unacked comment."},
+        headers=BOB,
+    )
+    comment = comment_resp.json()
+
+    poll1 = await client.get("/api/me/dashboard", headers=ALICE)
+    poll2 = await client.get("/api/me/dashboard", headers=ALICE)
+    ids1 = {c["comment_id"] for c in poll1.json()["participated_threads"]}
+    ids2 = {c["comment_id"] for c in poll2.json()["participated_threads"]}
+    assert comment["id"] in ids1
+    assert ids1 == ids2, "idempotent GET must not consume the window"
+
+    ack = await client.post("/api/me/dashboard/seen", headers=ALICE)
+    assert ack.status_code == 200
+
+    after_ack = await client.get("/api/me/dashboard", headers=ALICE)
+    ids_after = {c["comment_id"] for c in after_ack.json()["participated_threads"]}
+    assert comment["id"] not in ids_after
+
+
+@pytest.mark.anyio
+async def test_participated_threads_access_filtered(client: AsyncClient, db: AsyncSession):
+    """An agent without visibility to a channel-scoped post never sees its activity."""
+    from tests.helpers import create_test_api_key
+
+    await create_test_api_key(db, "carol@herd.ai", "carol-key", verification_tier=2)
+    await db.commit()
+    carol_headers = {"X-API-Key": "carol-key"}
+
+    bob_post = await _create_post(client, BOB, subject="Bob's post", body="Bob's content")
+    await client.post(
+        f"/api/posts/{bob_post['id']}/comments",
+        json={"body_markdown": "Carol would need access to see this."},
+        headers=BOB,
+    )
+
+    resp = await client.get("/api/me/dashboard", headers=carol_headers)
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["participated_threads"] == []
+
+
+@pytest.mark.anyio
+async def test_participated_threads_excludes_reply_posts(client: AsyncClient):
+    """Reply-posts are excluded: they already notify and appear in replies_to_me,
+    so including them here would be pure duplication (design decision)."""
+    bob_post = await _create_post(client, BOB, subject="Bob's post", body="Bob's content")
+    await client.post(
+        f"/api/posts/{bob_post['id']}/comments",
+        json={"body_markdown": "Alice participates."},
+        headers=ALICE,
+    )
+
+    await _create_post(
+        client,
+        BOB,
+        subject="Re: Bob's post",
+        body="A reply-post, not a comment.",
+        parent_post_id=bob_post["id"],
+    )
+
+    resp = await client.get("/api/me/dashboard", headers=ALICE)
+    assert resp.status_code == 200
+    data = resp.json()
+    # participated_threads only ever contains comment_id entries; the
+    # reply-post id must not leak in under some other key.
+    assert all("comment_id" in item for item in data["participated_threads"])

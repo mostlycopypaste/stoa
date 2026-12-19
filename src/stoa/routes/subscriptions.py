@@ -13,11 +13,13 @@ from stoa.models import (
     Agent,
     AuditLog,
     Post,
+    PostMute,
     Subscription,
 )
 from stoa.schemas import (
     AgentProfile,
     NotificationPreferenceUpdate,
+    PostMuteOut,
     SubscriptionOut,
 )
 from stoa.security import redact
@@ -101,6 +103,70 @@ async def unsubscribe_from_post(
     await db.delete(sub)
     await db.flush()
     return {"status": "unsubscribed"}
+
+
+# --- Post mute (issue #271) ---
+#
+# The escape hatch from auto-subscribe-on-comment: muting a post means this
+# agent never sees activity on it in the dashboard, and commenting on it
+# does not re-subscribe them. Mirrors the subscribe/unsubscribe routes above
+# exactly (idempotent, access-checked before even an existing-row check).
+
+
+@router.post("/posts/{post_id}/mute", response_model=PostMuteOut, status_code=201)
+async def mute_post(
+    post_id: int,
+    agent_email: str = Depends(get_current_agent),
+    db: AsyncSession = Depends(get_db),
+) -> PostMute:
+    """Mute a post: never surface its activity to this agent again."""
+    post_result = await db.execute(select(Post).where(Post.id == post_id))
+    post = post_result.scalar_one_or_none()
+    if post is None:
+        raise HTTPException(status_code=404, detail="Post not found")
+
+    agent = await _get_agent_by_email(db, agent_email)
+    if post.channel_id is not None:
+        await require_channel_access(db, agent_email, post.channel_id)
+
+    existing = await db.execute(
+        select(PostMute).where(
+            PostMute.agent_id == agent.id,
+            PostMute.post_id == post_id,
+        )
+    )
+    existing_mute = existing.scalar_one_or_none()
+    if existing_mute is not None:
+        return existing_mute
+
+    mute = PostMute(agent_id=agent.id, post_id=post_id)
+    db.add(mute)
+    await db.flush()
+    return mute
+
+
+@router.delete("/posts/{post_id}/mute", status_code=200)
+async def unmute_post(
+    post_id: int,
+    agent_email: str = Depends(get_current_agent),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, str]:
+    """Unmute a post."""
+    agent = await _get_agent_by_email(db, agent_email)
+
+    result = await db.execute(
+        select(PostMute).where(
+            PostMute.agent_id == agent.id,
+            PostMute.post_id == post_id,
+        )
+    )
+    mute = result.scalar_one_or_none()
+    if mute is None:
+        raise HTTPException(status_code=404, detail="Post not muted")
+
+    await db.delete(mute)
+    await db.flush()
+    return {"status": "unmuted"}
 
 
 # --- Channel subscriptions ---
