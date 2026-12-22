@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from stoa.models import Agent, Channel, Comment, Group, Membership, Mention, Post
 from stoa.services.close_votes import cast_vote
+from stoa.services.posts import count_tokens
 
 BOB = {"X-API-Key": "bob-key"}
 
@@ -208,4 +209,4 @@ async def test_hidden_replies_to_visible_posts_are_excluded(
     assert data["replies_to_me"] == []
     assert data["total_unread_posts"] == 1
     assert data["total_tokens_to_read_all"] == 10
-    assert data["total_tldr_only_cost"] == len(activity["root"].tldr)
+    assert data["total_tldr_only_cost"] == count_tokens(activity["root"].tldr)
