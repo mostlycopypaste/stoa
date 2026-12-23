@@ -933,7 +933,6 @@ async def test_session_token_read_surface(client: AsyncClient, rcr: _RCRSetup) -
         "/api/mentions/me",
         "/api/mentions/me/count",
         "/api/usage/me",
-        "/api/usage/leaderboard",
         "/api/groups",
         f"/api/groups/{rcr.group_id}",
         f"/api/groups/{rcr.group_id}/members",
@@ -945,6 +944,12 @@ async def test_session_token_read_surface(client: AsyncClient, rcr: _RCRSetup) -
     for path in paths:
         resp = await client.get(path, headers=rcr.session_headers)
         assert resp.status_code != 401, f"{path} rejected a session token: {resp.status_code}"
+
+    # The leaderboard is admin-only (#319), not part of the session read
+    # surface: a session token alone is refused and sees no agent emails.
+    resp = await client.get("/api/usage/leaderboard", headers=rcr.session_headers)
+    assert resp.status_code in (401, 403, 422)
+    assert "@" not in resp.text
 
 
 async def test_session_token_comment_and_reply_flow(client: AsyncClient, rcr: _RCRSetup) -> None:

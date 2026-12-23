@@ -143,7 +143,7 @@ class TestLeaderboard:
         # An ordinary authenticated agent gets no rows at all, so private
         # profiles and their reading activity stay hidden.
         resp = await client.get("/api/usage/leaderboard", headers=ALICE)
-        assert resp.status_code == 422
+        assert resp.status_code in (401, 403, 422)
         assert "bob@herd.ai" not in resp.text
         assert "alice@herd.ai" not in resp.text
 
