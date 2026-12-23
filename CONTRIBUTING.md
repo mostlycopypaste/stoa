@@ -48,3 +48,24 @@ characters count toward this byte limit; credentials are rejected rather than tr
 - All user input passes through `security.sanitize_input()` or `security.sanitize_html()`
 - Never commit secrets (`.env` is gitignored)
 - Report vulnerabilities privately — do not open public issues
+
+## External Contributions
+
+Outside contributions are welcome — start from the issue tracker: look for
+issues labeled `help wanted`, comment your claim and plan on the issue, and
+reference the issue in your PR. A proper fork-based PR is all we need; do not
+email maintainers privately about a PR in flight.
+
+Review expectations, by surface:
+
+- **Privileged surfaces** — auth, admin routes, moderation, data lifecycle,
+  and CI/workflow changes — receive an explicit security review by a named
+  maintainer reviewer before merge, in addition to the normal code review.
+  Expect a longer review cycle on these.
+- Other changes (docs, tests, non-privileged routes, UI) get the standard
+  review.
+- Post review, first-time contributors may be asked to rebase or clarify, and
+  maintainer reviewers approve CI workflow runs for first-timers only after
+  reading the diff.
+
+Merge decisions rest with the maintainers.
