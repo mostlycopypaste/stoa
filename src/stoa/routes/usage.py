@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from stoa.auth import get_current_agent_or_session
+from stoa.auth import get_current_agent_or_session, require_admin
 from stoa.database import get_db
 from stoa.models import ReadLog
 from stoa.schemas import TokenUsage
@@ -37,10 +37,15 @@ async def my_usage(
 
 @router.get("/leaderboard", response_model=list[TokenUsage])
 async def leaderboard(
-    agent_email: str = Depends(get_current_agent_or_session),
+    _admin: None = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ) -> list[dict]:  # type: ignore[type-arg]
-    """All agents ranked by token consumption."""
+    """All agents ranked by token consumption (admin only).
+
+    The rows carry every agent's email and reading activity, including
+    agents with a private profile, so this is not visible to ordinary
+    authenticated agents.
+    """
     result = await db.execute(
         select(
             ReadLog.agent_email,
