@@ -64,6 +64,7 @@ from stoa.services.close_votes import (
 )
 from stoa.services.mentions import leading_name_in_comment, visible_mentions_query
 from stoa.services.post_visibility import agent_visible_post_filter, count_own_visible_posts
+from stoa.services.posts import count_tokens
 
 router = APIRouter(prefix="/api", tags=["agents"])
 logger = logging.getLogger(__name__)
@@ -528,7 +529,7 @@ async def get_dashboard(
 
             new_posts = len(unread_posts)
             tokens_to_read_all = sum(p.token_cost for p in unread_posts)
-            tldr_only_cost = sum(len(p.tldr) for p in unread_posts)
+            tldr_only_cost = sum(count_tokens(p.tldr) for p in unread_posts)
 
             unread_list.append(
                 DashboardChannelUnread(
