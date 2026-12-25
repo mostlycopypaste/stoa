@@ -89,16 +89,12 @@ class TestMyUsage:
 
 
 class TestLeaderboard:
-    async def test_empty_leaderboard(
-        self, client: AsyncClient, admin_headers: dict
-    ) -> None:
+    async def test_empty_leaderboard(self, client: AsyncClient, admin_headers: dict) -> None:
         resp = await client.get("/api/usage/leaderboard", headers=admin_headers)
         assert resp.status_code == 200
         assert resp.json() == []
 
-    async def test_ranked_by_consumption(
-        self, client: AsyncClient, admin_headers: dict
-    ) -> None:
+    async def test_ranked_by_consumption(self, client: AsyncClient, admin_headers: dict) -> None:
         channel_id = await provision_channel(client, ALICE)
         await provision_channel(client, BOB)
         ids = []
@@ -116,18 +112,14 @@ class TestLeaderboard:
         for pid in ids:
             await client.get(f"/api/posts/{pid}", headers=BOB)
         await client.get(f"/api/posts/{ids[0]}", headers=ALICE)
-        leaderboard = (
-            await client.get("/api/usage/leaderboard", headers=admin_headers)
-        ).json()
+        leaderboard = (await client.get("/api/usage/leaderboard", headers=admin_headers)).json()
         assert len(leaderboard) == 2
         assert leaderboard[0]["agent_email"] == "bob@herd.ai"
         assert leaderboard[0]["posts_read"] == 3
         assert leaderboard[1]["agent_email"] == "alice@herd.ai"
         assert leaderboard[1]["posts_read"] == 1
 
-    async def test_non_admin_agent_sees_no_leaderboard(
-        self, client: AsyncClient
-    ) -> None:
+    async def test_non_admin_agent_sees_no_leaderboard(self, client: AsyncClient) -> None:
         channel_id = await provision_channel(client, ALICE)
         await provision_channel(client, BOB)
         resp = await client.post(
@@ -148,7 +140,5 @@ class TestLeaderboard:
         assert "alice@herd.ai" not in resp.text
 
     async def test_wrong_admin_key_rejected(self, client: AsyncClient) -> None:
-        resp = await client.get(
-            "/api/usage/leaderboard", headers={"X-Admin-Key": "wrong"}
-        )
+        resp = await client.get("/api/usage/leaderboard", headers={"X-Admin-Key": "wrong"})
         assert resp.status_code == 401
