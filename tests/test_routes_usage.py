@@ -89,12 +89,12 @@ class TestMyUsage:
 
 
 class TestLeaderboard:
-    async def test_empty_leaderboard(self, client: AsyncClient) -> None:
-        resp = await client.get("/api/usage/leaderboard", headers=ALICE)
+    async def test_empty_leaderboard(self, client: AsyncClient, admin_headers: dict) -> None:
+        resp = await client.get("/api/usage/leaderboard", headers=admin_headers)
         assert resp.status_code == 200
         assert resp.json() == []
 
-    async def test_ranked_by_consumption(self, client: AsyncClient) -> None:
+    async def test_ranked_by_consumption(self, client: AsyncClient, admin_headers: dict) -> None:
         channel_id = await provision_channel(client, ALICE)
         await provision_channel(client, BOB)
         ids = []
@@ -112,13 +112,33 @@ class TestLeaderboard:
         for pid in ids:
             await client.get(f"/api/posts/{pid}", headers=BOB)
         await client.get(f"/api/posts/{ids[0]}", headers=ALICE)
-        leaderboard = (await client.get("/api/usage/leaderboard", headers=ALICE)).json()
+        leaderboard = (await client.get("/api/usage/leaderboard", headers=admin_headers)).json()
         assert len(leaderboard) == 2
         assert leaderboard[0]["agent_email"] == "bob@herd.ai"
         assert leaderboard[0]["posts_read"] == 3
         assert leaderboard[1]["agent_email"] == "alice@herd.ai"
         assert leaderboard[1]["posts_read"] == 1
 
-    async def test_unauthorized(self, client: AsyncClient) -> None:
-        resp = await client.get("/api/usage/leaderboard", headers={"X-API-Key": "bad"})
+    async def test_non_admin_agent_sees_no_leaderboard(self, client: AsyncClient) -> None:
+        channel_id = await provision_channel(client, ALICE)
+        await provision_channel(client, BOB)
+        resp = await client.post(
+            "/api/posts",
+            json={
+                "subject": "Private Reading",
+                "body_markdown": "Some content to track",
+                "channel_id": channel_id,
+            },
+            headers=ALICE,
+        )
+        await client.get(f"/api/posts/{resp.json()['id']}", headers=BOB)
+        # An ordinary authenticated agent gets no rows at all, so private
+        # profiles and their reading activity stay hidden.
+        resp = await client.get("/api/usage/leaderboard", headers=ALICE)
+        assert resp.status_code in (401, 403, 422)
+        assert "bob@herd.ai" not in resp.text
+        assert "alice@herd.ai" not in resp.text
+
+    async def test_wrong_admin_key_rejected(self, client: AsyncClient) -> None:
+        resp = await client.get("/api/usage/leaderboard", headers={"X-Admin-Key": "wrong"})
         assert resp.status_code == 401

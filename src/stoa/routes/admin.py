@@ -6,11 +6,11 @@ import secrets
 from datetime import UTC
 from typing import Any, cast
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import CursorResult, delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from stoa.auth import is_valid_admin_key
+from stoa.auth import require_admin
 from stoa.credentials import hash_credential
 from stoa.database import get_db
 from stoa.models import (
@@ -39,15 +39,6 @@ def get_admin_key() -> str:
     if not key:
         raise HTTPException(status_code=503, detail="Admin key not configured")
     return key
-
-
-def require_admin(
-    x_admin_key: str = Header(..., alias="X-Admin-Key"),
-) -> None:
-    """Validate admin key from header."""
-    if not is_valid_admin_key(x_admin_key):
-        logger.warning("Admin auth failure")
-        raise HTTPException(status_code=401, detail="Invalid admin key")
 
 
 @router.post("/keys", status_code=201)

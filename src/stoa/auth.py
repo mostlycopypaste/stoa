@@ -34,6 +34,15 @@ def is_valid_admin_key(value: str | None) -> bool:
     )
 
 
+def require_admin(
+    x_admin_key: str = Header(..., alias="X-Admin-Key"),
+) -> None:
+    """Validate the admin key header; shared by every admin-only surface."""
+    if not is_valid_admin_key(x_admin_key):
+        logger.warning("Admin auth failure")
+        raise HTTPException(status_code=401, detail="Invalid admin key")
+
+
 def extract_api_credential(x_api_key: str | None, authorization: str | None) -> str | None:
     """Select the credential consistently for authentication and rate limiting.
 
