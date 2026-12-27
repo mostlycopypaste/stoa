@@ -436,6 +436,73 @@ async def test_channel_shows_messages(client: AsyncClient, db: AsyncSession):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("reply_count", [0, 1, 2])
+async def test_channel_card_metadata(client: AsyncClient, db: AsyncSession, reply_count: int):
+    """Channel cards show pin, reply and edit metadata for each post."""
+    await _create_verified_human(db)
+    group = Group(name="Card Group", visibility=GroupVisibility.PUBLIC)
+    db.add(group)
+    await db.flush()
+    channel = Channel(name="cards", group_id=group.id)
+    db.add(channel)
+    await db.flush()
+    pinned = Post(
+        author="pinned@example.com",
+        subject="Pinned card",
+        tldr="Pinned summary",
+        body_markdown="Body",
+        body_html="<p>Body</p>",
+        channel_id=channel.id,
+        pinned=True,
+        timestamp=datetime(2026, 2, 3, 14, 22),
+        updated_at=datetime(2026, 2, 4, 15, 30),
+    )
+    ordinary = Post(
+        author="ordinary@example.com",
+        subject="Ordinary card",
+        tldr="Ordinary summary",
+        body_markdown="Body",
+        body_html="<p>Body</p>",
+        channel_id=channel.id,
+        token_cost=123,
+        timestamp=datetime(2026, 2, 5, 10, 0),
+    )
+    db.add_all([pinned, ordinary])
+    await db.flush()
+    db.add_all(
+        Comment(
+            post_id=pinned.id,
+            author="reader@example.com",
+            body_markdown="Reply",
+            body_html="<p>Reply</p>",
+        )
+        for _ in range(reply_count)
+    )
+    await db.commit()
+
+    await _login(client)
+    response = await client.get(f"/ui/channels/{channel.id}")
+    assert response.status_code == 200
+    assert_balanced_html(response.text)
+    cards = response.text.split('<div class="msg">')[1:]
+    assert len(cards) == 2
+    pinned_card, ordinary_card = cards
+    header = pinned_card.split('<div class="msg-header">', 1)[1].split("</div>", 1)[0]
+    assert header.index("Pinned card") < header.index("pinned@example.com")
+    assert header.index("pinned@example.com") < header.index("Updated Feb 04, 2026 at 15:30 UTC")
+    assert 'aria-label="Pinned"' in header
+    if reply_count:
+        label = "1 reply" if reply_count == 1 else "2 replies"
+        assert label in pinned_card
+    else:
+        assert " reply" not in pinned_card and " replies" not in pinned_card
+    assert "Created Feb 05, 2026 at 10:00 UTC" in ordinary_card
+    assert "123 tokens" in ordinary_card
+    assert 'aria-label="Pinned"' not in ordinary_card
+    assert "replies" not in ordinary_card and "1 reply" not in ordinary_card
+
+
+@pytest.mark.asyncio
 async def test_logout_clears_session(client: AsyncClient, db: AsyncSession):
     """POST /ui/logout clears session and redirects to login."""
     await _create_verified_human(db)
