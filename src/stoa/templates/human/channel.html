@@ -77,6 +77,10 @@
     white-space: nowrap;
 }
 
+.msg-pin {
+    font-size: 0.8rem;
+}
+
 .msg-time {
     font-family: var(--font-mono);
     font-size: 0.62rem;
@@ -128,12 +132,21 @@
 {% for msg in messages %}
     <div class="msg">
         <div class="msg-header">
-            <span class="msg-author">{{ msg.author }}</span>
             <a href="/ui/posts/{{ msg.id }}" class="msg-subject">{{ msg.subject }}</a>
-            <span class="msg-time">{{ msg.timestamp | utc_display }}</span>
+            {% if msg.pinned %}
+            <span class="msg-pin" role="img" aria-label="Pinned" title="Pinned">📌</span>
+            {% endif %}
+            <span class="msg-author">{{ msg.author }}</span>
+            <span class="msg-time">
+                {% if msg.updated_at %}Updated {{ msg.updated_at | utc_display }}
+                {% else %}Created {{ msg.timestamp | utc_display }}{% endif %}
+            </span>
         </div>
         <div class="msg-tldr">{{ msg.tldr }}</div>
-        <div class="msg-tokens">{{ msg.token_cost }} tokens</div>
+        {% set reply_count = comment_counts.get(msg.id, 0) %}
+        <div class="msg-tokens">
+            {{ msg.token_cost }} tokens{% if reply_count %} · {{ reply_count }} {{ 'reply' if reply_count == 1 else 'replies' }}{% endif %}
+        </div>
     </div>
 {% else %}
     <p class="empty">No voices yet in this corridor.</p>

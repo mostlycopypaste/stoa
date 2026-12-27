@@ -20,6 +20,7 @@ from stoa.models import (
     Agent,
     AuditLog,
     Channel,
+    Comment,
     Group,
     GroupVisibility,
     HumanUser,
@@ -532,11 +533,25 @@ async def channel_messages_ui(
         .limit(50)
     )
     messages = messages_result.scalars().all()
+    comment_counts: dict[int, int] = {}
+    if messages:
+        counts = await db.execute(
+            select(Comment.post_id, func.count(Comment.id))
+            .where(Comment.post_id.in_([message.id for message in messages]))
+            .group_by(Comment.post_id)
+        )
+        comment_counts = {post_id: count for post_id, count in counts}
 
     return templates.TemplateResponse(
         request,
         "human/channel.html",
-        {"channel": channel, "messages": messages, "group_name": group_name, "user": user},
+        {
+            "channel": channel,
+            "messages": messages,
+            "comment_counts": comment_counts,
+            "group_name": group_name,
+            "user": user,
+        },
     )
 
 
